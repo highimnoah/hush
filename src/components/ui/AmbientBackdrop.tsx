@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
+import { getSpectrumBands } from "../../lib/spectrum";
 import { useSettings } from "../../store/settings";
 import styles from "../../styles/fullscreen.module.css";
 
@@ -83,6 +84,14 @@ const BLOBS: BlobSpec[] = [
     from: ["-13%", "-9%"],
     to: ["12%", "11%"],
   },
+];
+
+/** Per-blob kick direction (in % of own size) so hits shove the colours apart. */
+const KICKS: [string, string][] = [
+  ["-14%", "-8%"],
+  ["10%", "-14%"],
+  ["6%", "14%"],
+  ["-8%", "10%"],
 ];
 
 const BLOB_FALLOFF_STOPS = [0, 0.15, 0.3, 0.45, 0.58, 0.7, 0.8, 0.88, 0.94, 1];
@@ -332,6 +341,7 @@ function extractPalette(img: HTMLImageElement): Palette {
 interface AmbientBackdropProps {
   src?: string | null;
   playing: boolean;
+  visualizer?: boolean;
   className?: string;
 }
 
@@ -352,6 +362,7 @@ interface BackdropLayer {
 export function AmbientBackdrop({
   src,
   playing,
+  visualizer = false,
   className = "",
 }: AmbientBackdropProps) {
   const vividness = useSettings(
@@ -372,11 +383,52 @@ export function AmbientBackdrop({
     Math.min(2200, Math.max(450, BASE_CROSSFADE_MS / clampedSpeed)),
   );
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const [palette, setPalette] = useState<Palette>(DEFAULT_PALETTE);
   const [layers, setLayers] = useState<BackdropLayer[]>(() => [
     { id: 0, palette: clonePalette(DEFAULT_PALETTE), entering: false },
   ]);
   const nextLayerId = useRef(1);
+
+  // Read the shared audio frame without React updates. The bass envelope drives
+  // only a compositor-friendly scale on the three colour blobs.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (
+      !visualizer ||
+      !playing ||
+      !root ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      root?.style.setProperty("--bass-pulse", "0");
+      return;
+    }
+
+    let raf = 0;
+    let pulse = 0;
+    let avg = 0;
+    let previousTime = 0;
+    const tick = (time: number) => {
+      const frame = getSpectrumBands();
+      const fresh = time - frame.receivedAt < 500;
+      const bass = fresh ? (frame.bands[0] ?? 0) : 0;
+      const dt = previousTime ? Math.min(0.1, (time - previousTime) / 1000) : 0.016;
+      previousTime = time;
+      // Sustained bass level plus an onset term (level above its slow average)
+      // so kicks/808 hits punch instead of just holding the blobs inflated.
+      const level = Math.min(1, Math.max(0, (bass - 0.1) / 0.55));
+      avg += (level - avg) * (1 - Math.exp(-dt * 3));
+      const hit = Math.min(1, Math.max(0, (level - avg) * 3));
+      const target = Math.min(1, level * 0.45 + hit);
+      const rate = target > pulse ? 40 : 5.5;
+      pulse += (target - pulse) * (1 - Math.exp(-dt * rate));
+      root.style.setProperty("--bass-pulse", pulse.toFixed(3));
+      raf = window.requestAnimationFrame(tick);
+    };
+
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [visualizer, playing]);
 
   useEffect(() => {
     // A track transition briefly loses the resolved cover URL (the queue entry
@@ -418,6 +470,7 @@ export function AmbientBackdrop({
 
   const rootClass = [
     styles.ambientGlowLayer,
+    visualizer ? styles.ambientVisualizer : "",
     playing ? "" : styles.ambientGlowPaused,
     className,
   ]
@@ -432,7 +485,7 @@ export function AmbientBackdrop({
   } as CSSProperties;
 
   return (
-    <div className={rootClass} style={rootStyle} aria-hidden="true">
+    <div ref={rootRef} className={rootClass} style={rootStyle} aria-hidden="true">
       {layers.map((layer) => (
         <div
           key={layer.id}
@@ -441,10 +494,12 @@ export function AmbientBackdrop({
           }`}
           style={{ animationDuration: `${crossfadeMs}ms` }}
         >
-          {BLOBS.map((blob, index) => {
+          {(visualizer ? BLOBS.slice(0, 3) : BLOBS).map((blob, index) => {
             const opacity = Math.min(
-              0.8,
-              blob.opacity * (0.62 + clampedVividness * 0.32),
+              visualizer ? 1 : 0.8,
+              blob.opacity *
+                (0.62 + clampedVividness * 0.32) *
+                (visualizer ? 1.45 : 1),
             );
             const duration = `${(blob.durationSec / clampedSpeed).toFixed(2)}s`;
             const delay = `${(blob.delaySec / clampedSpeed).toFixed(2)}s`;
@@ -467,6 +522,8 @@ export function AmbientBackdrop({
                     "--blob-from-y": blob.from[1],
                     "--blob-to-x": blob.to[0],
                     "--blob-to-y": blob.to[1],
+                    "--kick-x": KICKS[index][0],
+                    "--kick-y": KICKS[index][1],
                   } as CSSProperties
                 }
               />
@@ -474,8 +531,9 @@ export function AmbientBackdrop({
           })}
         </div>
       ))}
-      {effectiveDither > 0 ? <div className={styles.ambientDither} /> : null}
-      {clampedGrain > 0 ? <div className={styles.ambientGrain} /> : null}
+      {visualizer ? <div className={styles.ambientKickFlash} /> : null}
+      {!visualizer && effectiveDither > 0 ? <div className={styles.ambientDither} /> : null}
+      {!visualizer && clampedGrain > 0 ? <div className={styles.ambientGrain} /> : null}
     </div>
   );
 }

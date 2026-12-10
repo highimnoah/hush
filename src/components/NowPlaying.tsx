@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   Captions,
   ChevronDown,
   Heart,
@@ -21,6 +22,7 @@ import { useLibrary } from "../store/library";
 import { usePlayer } from "../store/player";
 import { useSettings } from "../store/settings";
 import fullscreen from "../styles/fullscreen.module.css";
+import { PlayerBar } from "./PlayerBar";
 import { LyricsSourceMenu } from "./lyrics/LyricsSourceMenu";
 import { AmbientBackdrop } from "./ui/AmbientBackdrop";
 import { Artwork } from "./ui/Artwork";
@@ -32,6 +34,7 @@ import { VolumeControl } from "./ui/VolumeControl";
 import { WindowControls } from "./ui/WindowControls";
 
 export const LYRICS_VISIBLE_KEY = "hush.fullscreen.lyrics";
+const VISUALIZER_MODE_KEY = "hush.fullscreen.visualizer";
 
 export function NowPlaying() {
   const navigate = useNavigate();
@@ -40,6 +43,13 @@ export function NowPlaying() {
   const stars = useLibrary((state) => state.stars);
   const toggleStar = useLibrary((state) => state.toggleStar);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [visualizerMode, setVisualizerMode] = useState(() => {
+    try {
+      return localStorage.getItem(VISUALIZER_MODE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [lyricsVisible, setLyricsVisible] = useState(() => {
     try {
       return localStorage.getItem(LYRICS_VISIBLE_KEY) !== "0";
@@ -119,6 +129,14 @@ export function NowPlaying() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(VISUALIZER_MODE_KEY, visualizerMode ? "1" : "0");
+    } catch {
+      // Storage can be unavailable in private/locked-down contexts.
+    }
+  }, [visualizerMode]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(LYRICS_VISIBLE_KEY, lyricsVisible ? "1" : "0");
     } catch {
       // Storage can be unavailable in private/locked-down contexts.
@@ -155,12 +173,16 @@ export function NowPlaying() {
   return (
     <section
       className={`${fullscreen.overlay} ${fullscreen.overlayAmbient} ${
-        closing ? fullscreen.overlayClosing : ""
-      } ${chromeIdle ? fullscreen.overlayIdle : ""}`}
+        visualizerMode ? fullscreen.visualizerMode : ""
+      } ${closing ? fullscreen.overlayClosing : ""} ${chromeIdle ? fullscreen.overlayIdle : ""}`}
       aria-label="Fullscreen player"
     >
       <div className={fullscreen.ambientBackdrop} aria-hidden="true">
-        <AmbientBackdrop src={track?.coverUrl} playing={playing} />
+        <AmbientBackdrop
+          src={track?.coverUrl}
+          playing={playing}
+          visualizer={visualizerMode && open && !closing}
+        />
         <div className={fullscreen.ambientBackdropScrim} />
       </div>
 
@@ -187,6 +209,21 @@ export function NowPlaying() {
             title={queueOpen ? "Close queue" : "Open queue"}
           >
             <ListMusic size={19} />
+          </button>
+
+          <button
+            type="button"
+            className={`${fullscreen.ctrlBtn} ${visualizerMode ? fullscreen.ctrlActive : ""}`}
+            onClick={() => {
+              const nextMode = !visualizerMode;
+              setVisualizerMode(nextMode);
+              if (nextMode) setLyricsVisible(true);
+            }}
+            aria-label={visualizerMode ? "Turn off visualizer" : "Turn on visualizer"}
+            aria-pressed={visualizerMode}
+            title={visualizerMode ? "Turn off visualizer" : "Turn on visualizer"}
+          >
+            <AudioLines size={19} />
           </button>
 
           <button
@@ -218,6 +255,7 @@ export function NowPlaying() {
           lyricsVisible ? "" : fullscreen.ambientBodySolo
         }`}
       >
+        {!visualizerMode ? (
         <div
           className={`${fullscreen.ambientLeft} ${
             glassPanel ? "" : fullscreen.ambientLeftFrameless
@@ -374,6 +412,7 @@ export function NowPlaying() {
             </div>
           </div>
         </div>
+        ) : null}
 
         {lyricsVisible ? (
           <div className={fullscreen.ambientLyrics}>
@@ -408,6 +447,14 @@ export function NowPlaying() {
           </div>
         ) : null}
       </div>
+
+      {visualizerMode ? (
+        <div className={fullscreen.visualizerDock}>
+          <div className={fullscreen.visualizerDockBar}>
+            <PlayerBar />
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

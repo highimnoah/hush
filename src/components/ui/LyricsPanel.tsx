@@ -1326,7 +1326,11 @@ export function LyricsPanel({
     );
   } else if (lyrics?.plain) {
     body = (
-      <div className={`${styles.lyricsScroll} ${className}`} ref={scrollerRef}>
+      <div
+        className={`${styles.lyricsScroll} ${className}`}
+        ref={scrollerRef}
+        data-lyrics-plain="true"
+      >
         <AlignStatusBanner trackId={trackId} />
         <div className={styles.lyricsPlain}>{lyrics.plain}</div>
         {effectiveLyrics?.source === "lrcred" ? (
