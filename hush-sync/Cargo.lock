@@ -332,7 +332,7 @@ dependencies = [
 name = "hush-sync"
 version = "0.5.2"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "hush-session-protocol",
  "minisign-verify",
