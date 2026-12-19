@@ -29,7 +29,7 @@ gstreamer = "0.25"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-rustls"] }
 charon-audio = { path = "vendor/charon-audio", default-features = false, features = ["ort-backend"] }
 ndarray = "0.15"
-sha2 = "0.10"
+sha2 = "0.11"
 log = { version = "0.4", features = ["std"] }
 rustfft = "6"
 discord-rich-presence = "1.1"
