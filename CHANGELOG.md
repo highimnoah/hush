@@ -2,7 +2,22 @@
 
 All notable changes to hush are documented here.
 
-## [Unreleased]
+## [0.5.2]
+
+### Added
+
+- **Spectrogram viewer:** open an interactive spectrogram for the current track from the song info panel in a separate window. Zoom and pan across time and frequency, switch between logarithmic and linear frequency scales, choose FFT window sizes from 1024 to 16384 to trade frequency against time resolution, and toggle smooth or nearest rendering when zoomed. The cursor reads out time, frequency, and dBFS; audio is analysed locally in Rust and cached per track, so scale and FFT changes are instant.
+- On-disk cover-art cache (bounded, content-addressed) so artwork is not re-fetched and re-decoded every launch, plus a proxy for server-provided artist images.
+- A rotating, timestamped log file (`hush.log` in the app log directory) replaces `eprintln!` diagnostics that were invisible in release builds; set `HUSH_LOG=off|error|warn|info|debug|trace` to control verbosity.
+- Restored the top-level **Genres** view (sidebar and `Ctrl+K` command palette), redesigned as searchable, sortable artwork-backed cards ordered by song count, album count, or name, and made the album header's genre label clickable.
+
+### Changed
+
+- The player bar now sizes itself with container queries, so its layout follows the bar's width rather than the window's.
+- The seek timeline is centred in the player bar (equal side columns).
+- Seek sliders expose `aria-valuetext`, so screen readers announce a time instead of raw seconds.
+- **Settings → Playback** is now organized into Audio & EQ, ReplayGain, Playback & transitions, and Fullscreen & backdrop cards, and segmented pickers no longer overflow at narrow widths.
+- Updated major dependencies including Tauri `2.13.1`, TypeScript `~7.0.2`, `ort` `2.0.0-rc.15`, `sha2` `0.11`, `base64` `0.23`, `rand` `0.10`, `libloading` `0.9`, and `ndarray` `0.17` (including vendored `charon-audio`), along with GitHub Actions updates.
 
 ### Security
 
@@ -16,22 +31,11 @@ All notable changes to hush are documented here.
 - Lyrics import/export commands re-validate user-selected paths (absolute, expected extension, regular file, size cap, no symlinks), so the WebView cannot use them to read or clobber arbitrary files.
 - `settings.json` is written owner-only (`0600`) on Unix; `cargo audit` and `npm audit --omit=dev` run in CI, Dependabot is configured, and workflow actions are pinned by SHA. `serde_json` and `cookie` were updated to patched releases.
 
-### Added
-
-- On-disk cover-art cache (bounded, content-addressed) so artwork is not re-fetched and re-decoded every launch, plus a proxy for server-provided artist images.
-- A rotating, timestamped log file (`hush.log` in the app log directory) replaces `eprintln!` diagnostics that were invisible in release builds; set `HUSH_LOG=off|error|warn|info|debug|trace` to control verbosity.
-- Restored the top-level **Genres** view (sidebar and `Ctrl+K` command palette) and made the album header's genre label clickable.
-
-### Changed
-
-- The player bar now sizes itself with container queries, so its layout follows the bar's width rather than the window's.
-- The seek timeline is centred in the player bar (equal side columns).
-- Seek sliders expose `aria-valuetext`, so screen readers announce a time instead of raw seconds.
-- Updated major dependencies including Tauri `2.13.1`, TypeScript `~7.0.2`, `sha2` `0.11`, `base64` `0.23`, `rand` `0.10`, `libloading` `0.9`, and `ndarray` `0.17` (including vendored `charon-audio`), along with GitHub Actions updates.
-
 ### Fixed
 
 - Restored the `hushimg://` fallback for locally cached artist images (with MIME sniffing).
+- The player bar no longer clips its secondary badge when the window is narrow.
+- EQ and settings save failures are now reported instead of being silently discarded.
 
 ## [0.5.1]
 
