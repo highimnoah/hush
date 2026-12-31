@@ -783,4 +783,28 @@ export interface UiCommand {
   value?: string;
 }
 
+export type SpectrogramScale = "log" | "linear";
+
+export interface SpectrogramData {
+  scale: SpectrogramScale;
+  fftSize: number;
+  width: number;
+  height: number;
+  sampleRate: number;
+  channels: number;
+  duration: number;
+  minFreq: number;
+  maxFreq: number;
+  minDb: number;
+  maxDb: number;
+  dataBase64: string;
+}
+
+export interface SpectrogramTrackPayload {
+  songId: string;
+  title?: string | null;
+  artist?: string | null;
+  duration?: number | null;
+}
+
 
