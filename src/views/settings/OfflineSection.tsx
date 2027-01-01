@@ -22,10 +22,6 @@ export function OfflineSection() {
       <div className={styles.rowBetween}>
         <div>
           <div className={styles.rowLabel}>Offline library</div>
-          <div className={styles.rowHint}>
-            Downloaded tracks are stored locally and played before the server
-            stream. They survive restarts and work without a network connection.
-          </div>
         </div>
         <HardDrive size={18} className={styles.cardIcon} />
       </div>

@@ -98,11 +98,6 @@ export function TogetherSection({ form, update }: TogetherSectionProps) {
       <div className={styles.rowBetween}>
         <div>
           <div className={styles.rowLabel}>Private session</div>
-          <div className={styles.rowHint}>
-            Hide your listening activity so others on your server cannot join
-            without a session code. On by default; turn it off to appear in the
-            relay&rsquo;s public listener list.
-          </div>
         </div>
         <Switch
           checked={Boolean(form.sessionPrivate)}

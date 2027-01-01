@@ -25,10 +25,6 @@ export function ArtistImagesSection({
       <div className={styles.rowBetween}>
         <div>
           <div className={styles.rowLabel}>Artwork source</div>
-          <div className={styles.rowHint}>
-            Off hides artist pictures, Server uses only images from your
-            music server, Automatic also downloads missing ones.
-          </div>
         </div>
         <div className={ui.segmented}>
           {(["off", "server", "auto"] as ArtistImageMode[]).map((mode) => (

@@ -150,9 +150,6 @@ export function ServerSection({
           aria-invalid={invalidField === "url" ? true : undefined}
           aria-describedby={invalidField === "url" ? "server-url-help server-test-message" : "server-url-help"}
         />
-        <span className={ui.hint} id="server-url-help">
-          Use the full http(s) address, including any reverse-proxy path. HTTPS is recommended for remote servers.
-        </span>
       </div>
 
       <div className={styles.grid2}>
@@ -186,7 +183,6 @@ export function ServerSection({
             className={ui.input}
             value={form.serverName}
             onChange={(event) => update({ serverName: event.target.value })}
-            placeholder="Shown in Discord presence"
             spellCheck={false}
           />
         </div>
@@ -222,11 +218,6 @@ export function ServerSection({
             Password
           </button>
         </div>
-        <span className={ui.hint}>
-          {authMode === "token"
-            ? "Generate an API token in Navidrome, then paste the token and its salt."
-            : "Stored in your system keychain, with a private local fallback if no keyring is available."}
-        </span>
       </div>
 
       {authMode === "token" ? (
@@ -249,7 +240,7 @@ export function ServerSection({
               aria-invalid={invalidField === "token" ? true : undefined}
               aria-describedby={invalidField === "token" ? "server-test-message" : undefined}
               placeholder={
-                form.hasToken ? "Saved token — leave blank to keep" : "Paste token"
+                form.hasToken ? "Saved token" : "Token"
               }
               spellCheck={false}
               autoComplete="off"
@@ -298,7 +289,7 @@ export function ServerSection({
             aria-describedby={invalidField === "password" ? "server-test-message" : undefined}
             placeholder={
               form.hasPassword
-                ? "Saved password — leave blank to keep"
+                ? "Saved password"
                 : "Password"
             }
             autoComplete="current-password"

@@ -29,9 +29,6 @@ export function DiscordSection({ form, update }: DiscordSectionProps) {
       <div className={styles.rowBetween}>
         <div>
           <div className={styles.rowLabel}>Enable Rich Presence</div>
-          <div className={styles.rowHint}>
-            Presence hides automatically when paused or stopped.
-          </div>
         </div>
         <Switch
           checked={form.discordEnabled}
@@ -105,9 +102,6 @@ export function DiscordSection({ form, update }: DiscordSectionProps) {
       <div className={styles.rowBetween}>
         <div>
           <div className={styles.rowLabel}>Show progress timeline</div>
-          <div className={styles.rowHint}>
-            Adds a live elapsed/remaining timeline to your presence.
-          </div>
         </div>
         <Switch
           checked={form.discordTimestamps}
@@ -142,15 +136,6 @@ export function DiscordSection({ form, update }: DiscordSectionProps) {
             </span>
           ))}
         </div>
-        <p style={{ marginTop: 8 }}>
-          With album art enabled, hush sends Discord either the track&apos;s
-          public HTTPS cover URL or a temporary copy hosted by your Listen
-          Together relay. To use the relay proxy, configure a public wss://
-          relay URL under Listen together. Otherwise the static asset key is
-          used. To set up the static asset, create a Discord application,
-          upload an image under Rich Presence → Art Assets, and paste the
-          client ID above.
-        </p>
       </div>
     </div>
   );

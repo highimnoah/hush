@@ -75,9 +75,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowBetween}>
             <div className={styles.rowText}>
               <div className={styles.rowLabel}>Audio output device</div>
-              <div className={styles.rowHint}>
-                Choose a specific output sink, or follow the OS default.
-              </div>
             </div>
             <button
               type="button"
@@ -116,11 +113,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Parametric EQ</div>
-            <div className={styles.rowHint}>
-              {form.eq?.enabled
-                ? `Active profile: ${resolveActiveEqProfile(form.eq, form.audioDevice).name}. Import AutoEQ .txt profiles and link curves per device.`
-                : "Multi-band parametric equalizer with AutoEQ / EqualizerAPO .txt import and per-device switching."}
-            </div>
           </div>
           <button
             type="button"
@@ -135,10 +127,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Volume readout</div>
-            <div className={styles.rowHint}>
-              Display volume as a percentage or decibel attenuation (-60 to 0
-              dB). Hold Shift while scrolling for 0.5 dB fine steps.
-            </div>
           </div>
           <div className={ui.segmented}>
             {(["percent", "db"] as VolumeReadout[]).map((mode) => (
@@ -161,10 +149,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Mode</div>
-            <div className={styles.rowHint}>
-              Off, smart auto (album for sequential albums, track for shuffle or
-              playlists), track, or album.
-            </div>
           </div>
           <div className={`${ui.segmented} ${styles.compactSegmented}`}>
             {(["off", "auto", "track", "album"] as ReplayGainMode[]).map(
@@ -186,9 +170,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowBetween}>
             <div className={styles.rowText}>
               <div className={styles.rowLabel}>Pre-amp</div>
-              <div className={styles.rowHint}>
-                Extra headroom or gain applied on top of ReplayGain.
-              </div>
             </div>
             <span className={styles.preampValue}>
               {form.replaygainPreamp > 0 ? "+" : ""}
@@ -213,10 +194,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Resume on launch</div>
-            <div className={styles.rowHint}>
-              Restore the last queue, track and position, and start playing
-              automatically.
-            </div>
           </div>
           <Switch
             checked={form.resumePlayback}
@@ -228,9 +205,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Track transitions</div>
-            <div className={styles.rowHint}>
-              Gapless for album listening, or a short fade at each boundary.
-            </div>
           </div>
           <div className={ui.segmented}>
             {(["gapless", "fade"] as TransitionMode[]).map((mode) => (
@@ -272,9 +246,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Timeline</div>
-            <div className={styles.rowHint}>
-              A plain progress bar, or a waveform drawn from the track's peaks.
-            </div>
           </div>
           <div className={ui.segmented}>
             {(["normal", "waveform"] as TimelineStyle[]).map((style) => (
@@ -293,14 +264,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Battery Eco Mode</div>
-            <div className={styles.rowHint}>
-              Caps visualizer/lyrics frame rate and disables heavy blur effects
-              to save power. Auto activates only while running on battery
-              {ecoPref === "auto"
-                ? ` (currently ${ecoActive ? "active" : "inactive"})`
-                : ""}
-              .
-            </div>
           </div>
           <div className={ui.segmented}>
             {(["auto", "on", "off"] as EcoModePreference[]).map((mode) => (
@@ -323,10 +286,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Mid-song lyric waiting dots</div>
-            <div className={styles.rowHint}>
-              Show animated dots during instrumental breaks between lines (intro
-              dots always show).
-            </div>
           </div>
           <Switch
             checked={form.lyricsInterludeDots}
@@ -338,10 +297,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
         <div className={styles.rowBetween}>
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>Fullscreen player glass panel</div>
-            <div className={styles.rowHint}>
-              Frame the artwork and playback controls in a dark translucent card
-              in fullscreen mode.
-            </div>
           </div>
           <Switch
             checked={form.fullscreenGlassPanel ?? true}
@@ -354,10 +309,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowText}>
             <div className={styles.rowLabel}>
               Auto-hide fullscreen bar &amp; cursor
-            </div>
-            <div className={styles.rowHint}>
-              Hide the top controls and mouse pointer after a period of
-              inactivity in fullscreen mode.
             </div>
           </div>
           <Switch
@@ -372,9 +323,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
             <div className={styles.rowBetween}>
               <div className={styles.rowText}>
                 <div className={styles.rowLabel}>Auto-hide delay</div>
-                <div className={styles.rowHint}>
-                  Seconds of inactivity before hiding the top bar and cursor.
-                </div>
               </div>
               <span className={styles.preampValue}>
                 {form.fullscreenAutoHideSeconds ?? 4}s
@@ -396,9 +344,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowBetween}>
             <div className={styles.rowText}>
               <div className={styles.rowLabel}>Ambient backdrop vividness</div>
-              <div className={styles.rowHint}>
-                Color richness and glow intensity behind the fullscreen player.
-              </div>
             </div>
             <span className={styles.preampValue}>
               {Math.round((form.ambientVividness ?? 1.25) * 100)}%
@@ -421,9 +366,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowBetween}>
             <div className={styles.rowText}>
               <div className={styles.rowLabel}>Ambient backdrop speed</div>
-              <div className={styles.rowHint}>
-                How quickly the fullscreen color field drifts and transitions.
-              </div>
             </div>
             <span className={styles.preampValue}>
               {(form.ambientSpeed ?? 1.5).toFixed(2).replace(/\.00$/, "")}x
@@ -446,10 +388,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowBetween}>
             <div className={styles.rowText}>
               <div className={styles.rowLabel}>Backdrop dithering</div>
-              <div className={styles.rowHint}>
-                Fine monochrome noise over ambient gradients to break up 8-bit
-                color banding.
-              </div>
             </div>
             <span className={styles.preampValue}>
               {(form.ambientDither ?? true) &&
@@ -481,10 +419,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
           <div className={styles.rowBetween}>
             <div className={styles.rowText}>
               <div className={styles.rowLabel}>Backdrop film grain</div>
-              <div className={styles.rowHint}>
-                Organic monochrome film grain that is stronger in darker shadows
-                and fades in bright highlights.
-              </div>
             </div>
             <span className={styles.preampValue}>
               {(form.ambientGrain ?? 0.15) > 0
