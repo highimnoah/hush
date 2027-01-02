@@ -2,6 +2,12 @@
 
 All notable changes to hush are documented here.
 
+## [0.5.4]
+
+### Added
+
+- **Multiple server sources:** add more Navidrome/Subsonic servers in **Settings → Music server → Additional sources** and merge their artists, albums, songs, playlists, favorites, genres, search results, and radio into one library. Additional sources are namespaced (`@hush/{serverId}/{itemId}`) so playback, cover art, ratings, scrobbles, playlists, lyrics, and offline downloads still route to the owning server. Every source keeps its credentials in the OS keyring, can be tested before saving, and can be disabled without deleting it.
+
 ## [0.5.2]
 
 ### Added

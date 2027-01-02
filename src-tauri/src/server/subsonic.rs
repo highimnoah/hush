@@ -6,7 +6,7 @@ use url::Url;
 
 use super::types::*;
 use super::{AlbumSort, MusicServer, StarKind};
-use crate::config::Settings;
+use crate::config::{ServerSource, Settings};
 use crate::error::{HushError, Result};
 
 enum Auth {
@@ -25,7 +25,11 @@ pub struct SubsonicClient {
 
 impl SubsonicClient {
     pub fn new(settings: &Settings, http: Client) -> Result<Self> {
-        let mut raw = settings.server_url.trim().trim_end_matches('/').to_string();
+        Self::new_for(&settings.primary_source(), http)
+    }
+
+    pub fn new_for(source: &ServerSource, http: Client) -> Result<Self> {
+        let mut raw = source.url.trim().trim_end_matches('/').to_string();
         if raw.is_empty() {
             return Err(HushError::NotConfigured);
         }
@@ -34,18 +38,18 @@ impl SubsonicClient {
             raw = format!("https://{raw}");
         }
         let base = Url::parse(&raw)?;
-        let auth = if settings.has_token() {
+        let auth = if source.has_token() {
             Auth::Token {
-                token: settings.token.trim().to_string(),
-                salt: settings.salt.trim().to_string(),
+                token: source.token.trim().to_string(),
+                salt: source.salt.trim().to_string(),
             }
         } else {
-            Auth::Password(settings.password.clone())
+            Auth::Password(source.password.clone())
         };
         Ok(Self {
             http,
             base,
-            username: settings.username.trim().to_string(),
+            username: source.username.trim().to_string(),
             auth,
             client_name: "hush".to_string(),
             api_version: "1.16.1".to_string(),

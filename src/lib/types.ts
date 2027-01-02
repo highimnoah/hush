@@ -459,11 +459,28 @@ export interface PlaybackDiagnostics {
   codecs: CodecAvailability[];
 }
 
+/** An additional Navidrome/Subsonic server whose library is merged in. */
+export interface ServerSource {
+  id: string;
+  name: string;
+  url: string;
+  username: string;
+  salt: string;
+  enabled: boolean;
+  /** Presence flags reported by the backend. */
+  hasPassword?: boolean;
+  hasToken?: boolean;
+  /** Only sent when the user enters a new credential. */
+  password?: string | null;
+  token?: string | null;
+}
+
 export interface Settings {
   serverUrl: string;
   username: string;
   salt: string;
   serverName: string;
+  extraServers?: ServerSource[];
   hasPassword: boolean;
   hasToken: boolean;
   hasSessionRelayToken: boolean;
@@ -511,11 +528,19 @@ export interface CredentialsUpdate {
   sessionRelayToken?: string;
 }
 
+/** Per-source form state, including an explicit auth mode and editable secrets. */
+export interface ServerSourceForm extends ServerSource {
+  password?: string | null;
+  token?: string | null;
+  authMode?: "token" | "password";
+}
+
 /** Form-local settings with editable credential fields (never populated from the backend). */
-export interface SettingsForm extends Settings {
+export interface SettingsForm extends Omit<Settings, "extraServers"> {
   password: string;
   token: string;
   sessionRelayToken: string;
+  extraServers: ServerSourceForm[];
 }
 export interface TrackInfo {
   id: string;

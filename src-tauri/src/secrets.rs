@@ -16,6 +16,16 @@ pub const TOKEN_KEY: &str = "server-token";
 /// Account key for the optional Listen Together (`hush-sync`) bearer token.
 pub const RELAY_TOKEN_KEY: &str = "session-relay-token";
 
+/// Keyring account key for an additional source's password, scoped by source id.
+pub fn extra_password_key(server_id: &str) -> String {
+    format!("server-{server_id}-password")
+}
+
+/// Keyring account key for an additional source's API token, scoped by source id.
+pub fn extra_token_key(server_id: &str) -> String {
+    format!("server-{server_id}-token")
+}
+
 /// Abstraction over secure credential storage so `ConfigStore` can be tested
 /// without touching the host OS keyring.
 pub trait SecretStore: Send + Sync {

@@ -111,7 +111,7 @@ pub fn get_cover_art_url(
     id: String,
     size: Option<u32>,
 ) -> Result<String> {
-    if !state.config.get().is_configured() {
+    if state.config.get().configured_server_sources().is_empty() {
         return Err(HushError::NotConfigured);
     }
     Ok(crate::playback::cover_proxy_url(&id, size.unwrap_or(600)))

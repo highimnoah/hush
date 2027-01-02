@@ -56,6 +56,7 @@ import type {
   RewindStats,
   SearchResults,
   ServerInfo,
+  ServerSource,
   Settings,
   Song,
   SpectrogramData,
@@ -82,6 +83,8 @@ export const api = {
     invoke<ServerInfo>("test_connection", {
       settings: { ...settings, ...credentials },
     }),
+  testServerSource: (server: ServerSource) =>
+    invoke<ServerInfo>("test_server_source", { server }),
 
   getArtists: () => invoke<Artist[]>("get_artists"),
   getArtistsPage: (query: string, size = 100, offset = 0) =>

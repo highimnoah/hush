@@ -19,6 +19,12 @@ import { dataCache } from "../lib/cache";
 import { formatBytes } from "../lib/format";
 import { api } from "../lib/ipc";
 import { notifyLyricsChanged } from "../lib/lyrics";
+import {
+  formToPublicSource,
+  serverSourceToForm,
+  serverSourcesSignature,
+  validateServerSource,
+} from "../lib/serverSources";
 import type {
   ArtistImageCacheInfo,
   CredentialsUpdate,
@@ -63,7 +69,7 @@ const SECTIONS: SectionMeta[] = [
   {
     key: "server",
     title: "Music server",
-    description: "Navidrome or any Subsonic-compatible server.",
+    description: "Navidrome or Subsonic, plus merged library sources.",
     icon: <Server size={18} />,
   },
   {
@@ -123,7 +129,21 @@ function publicSettings(form: SettingsForm): Settings {
     sessionRelayToken: _sessionRelayToken,
     ...settings
   } = form;
-  return settings;
+  return {
+    ...settings,
+    extraServers: form.extraServers.map(formToPublicSource),
+  };
+}
+
+/** Build the editable form state, including per-source credential fields. */
+function toForm(settings: Settings): SettingsForm {
+  return {
+    ...settings,
+    password: "",
+    token: "",
+    sessionRelayToken: "",
+    extraServers: (settings.extraServers ?? []).map(serverSourceToForm),
+  };
 }
 
 function normalizedServer(
@@ -227,7 +247,7 @@ export function SettingsView() {
 
   useEffect(() => {
     if (settings && form === null) {
-      setForm({ ...settings, password: "", token: "", sessionRelayToken: "" });
+      setForm(toForm(settings));
       setAuthMode(
         settings.hasToken
           ? "token"
@@ -270,6 +290,20 @@ export function SettingsView() {
       return;
     }
     if (!draftForm || !settings) return;
+    if (key === "server") {
+      for (const server of draftForm.extraServers) {
+        if (!server.enabled) continue;
+        const error = validateServerSource(server);
+        if (error) {
+          useToast
+            .getState()
+            .show(
+              `${server.name.trim() || server.url.trim() || "Additional source"}: ${error}`,
+            );
+          return;
+        }
+      }
+    }
     setSavingSection(key);
     try {
       let saved: Settings;
@@ -289,7 +323,7 @@ export function SettingsView() {
         saved = await patchSettings(sectionPatch(key, publicSettings(draftForm)));
       }
 
-      setForm({ ...saved, password: "", token: "", sessionRelayToken: "" });
+      setForm(toForm(saved));
       if (key === "server") {
         setAuthMode(draftAuthMode);
         const serverChanged =
@@ -298,6 +332,7 @@ export function SettingsView() {
           saved.salt !== settings.salt ||
           saved.hasToken !== settings.hasToken ||
           saved.hasPassword !== settings.hasPassword ||
+          serverSourcesSignature(saved) !== serverSourcesSignature(settings) ||
           draftForm.token !== "" ||
           draftForm.password !== "";
         if (serverChanged) {

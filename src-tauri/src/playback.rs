@@ -103,7 +103,7 @@ pub fn load_track_with_play(
             track.cover_url = Some(cover_proxy_url(&cover, 600));
             track.cover_source_url = Some(client.cover_url(&cover, 600));
         }
-        track.server = Some(settings.display_server_name());
+        track.server = Some(settings.display_server_name_for(&track.id));
     }
 
     player.send(Command::Load {
@@ -142,7 +142,7 @@ pub fn preload_track(
             track.cover_url = Some(cover_proxy_url(&cover, 600));
             track.cover_source_url = Some(client.cover_url(&cover, 600));
         }
-        track.server = Some(settings.display_server_name());
+        track.server = Some(settings.display_server_name_for(&track.id));
     }
 
     player.send(Command::Preload { url, track });

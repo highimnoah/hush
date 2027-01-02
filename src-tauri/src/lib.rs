@@ -491,6 +491,7 @@ pub fn run() {
             commands::get_settings,
             commands::update_settings,
             commands::test_connection,
+            commands::test_server_source,
             commands::get_artists,
             commands::get_artists_page,
             commands::get_albums,

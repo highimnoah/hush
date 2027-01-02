@@ -27,8 +27,16 @@ interface SettingsStore {
 export function isConfigured(settings: Settings | null): boolean {
   if (!settings) return false;
   const hasAuth = settings.hasToken || settings.hasPassword;
-  return Boolean(
-    settings.serverUrl.trim() && settings.username.trim() && hasAuth,
+  if (settings.serverUrl.trim() && settings.username.trim() && hasAuth) {
+    return true;
+  }
+  // An additional source can back the merged library even without a primary.
+  return (settings.extraServers ?? []).some(
+    (server) =>
+      server.enabled &&
+      server.url.trim() !== "" &&
+      server.username.trim() !== "" &&
+      (server.hasToken || server.hasPassword),
   );
 }
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -6,7 +6,172 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HushError, Result};
-use crate::secrets::{KeyringSecretStore, SecretStore, PASSWORD_KEY, RELAY_TOKEN_KEY, TOKEN_KEY};
+use crate::secrets::{
+    extra_password_key, extra_token_key, KeyringSecretStore, SecretStore, PASSWORD_KEY,
+    RELAY_TOKEN_KEY, TOKEN_KEY,
+};
+
+/// Stable identifier reserved for the account configured by the legacy
+/// `serverUrl`/`username` fields. Additional sources are namespaced so their
+/// item ids can never collide with the primary server's ids.
+pub const PRIMARY_SERVER_ID: &str = "primary";
+
+/// Prefix used to namespace item ids that come from an additional server.
+/// The format is `@hush/{serverId}/{rawId}`; raw ids may themselves contain
+/// slashes, so only the first separator after the server id is significant.
+pub const SERVER_ID_NAMESPACE: &str = "@hush/";
+
+pub fn namespace_server_id(server_id: &str, raw_id: &str) -> String {
+    format!("{SERVER_ID_NAMESPACE}{server_id}/{raw_id}")
+}
+
+/// Split a namespaced item id into `(server id, raw id)`. Returns `None` for
+/// ids that belong to the primary server (which stay unprefixed for backward
+/// compatibility with saved queues and offline downloads).
+pub fn split_server_namespace(id: &str) -> Option<(&str, &str)> {
+    let rest = id.strip_prefix(SERVER_ID_NAMESPACE)?;
+    let (server_id, raw_id) = rest.split_once('/')?;
+    if server_id.is_empty() {
+        return None;
+    }
+    Some((server_id, raw_id))
+}
+
+fn is_safe_server_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id != PRIMARY_SERVER_ID
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+/// Derive a short, stable id from a server URL. Used when a source is added
+/// without an id or when a stored id is invalid.
+pub fn suggest_server_id(url: &str) -> String {
+    let normalized = url.trim().trim_end_matches('/').to_ascii_lowercase();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in normalized.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("s{:08x}", ((hash ^ (hash >> 32)) & 0xffff_ffff) as u32)
+}
+
+/// A server that contributes its library to the merged view. This is the
+/// resolved form of the primary account plus any `ExtraServer` entries, and is
+/// what the server adapters consume.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerSource {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub salt: String,
+    pub password: String,
+    pub token: String,
+    pub enabled: bool,
+    pub is_primary: bool,
+}
+
+impl ServerSource {
+    pub fn has_token(&self) -> bool {
+        !self.token.trim().is_empty() && !self.salt.trim().is_empty()
+    }
+
+    pub fn has_password(&self) -> bool {
+        !self.password.is_empty()
+    }
+
+    pub fn is_configured(&self) -> bool {
+        !self.url.trim().is_empty()
+            && !self.username.trim().is_empty()
+            && (self.has_token() || self.has_password())
+    }
+
+    /// Best-effort display name: the user's label, the host, or `Navidrome`.
+    pub fn display_name(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.trim().to_string();
+        }
+        let url = self.url.trim();
+        let without_scheme = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .unwrap_or(url);
+        let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+        if host.is_empty() {
+            "Navidrome".to_string()
+        } else {
+            host.to_string()
+        }
+    }
+}
+
+/// A user-added library source merged into the primary account. Credentials
+/// are kept in memory and in the OS keyring; `skip_serializing` keeps them out
+/// of `settings.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExtraServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub salt: String,
+    #[serde(skip_serializing)]
+    pub password: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for ExtraServer {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            url: String::new(),
+            username: String::new(),
+            salt: String::new(),
+            password: String::new(),
+            token: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl ExtraServer {
+    pub fn has_token(&self) -> bool {
+        !self.token.trim().is_empty() && !self.salt.trim().is_empty()
+    }
+
+    pub fn has_password(&self) -> bool {
+        !self.password.is_empty()
+    }
+}
+
+/// WebView-safe view of an additional source. Only presence flags are
+/// serialized; the optional credential fields exist so the frontend can send
+/// new secrets back, and are never written to `settings.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PublicExtraServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    pub salt: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub has_password: bool,
+    pub has_token: bool,
+    #[serde(skip_serializing)]
+    pub password: Option<String>,
+    #[serde(skip_serializing)]
+    pub token: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -187,6 +352,8 @@ pub struct Settings {
     pub salt: String,
     /// Optional human-friendly server name used in Discord templates.
     pub server_name: String,
+    /// Additional servers whose libraries are merged into the primary library.
+    pub extra_servers: Vec<ExtraServer>,
 
     // --- playback ---
     pub replaygain: ReplayGainMode,
@@ -268,6 +435,7 @@ impl Default for Settings {
             token: String::new(),
             salt: String::new(),
             server_name: String::new(),
+            extra_servers: Vec::new(),
 
             replaygain: ReplayGainMode::Off,
             replaygain_preamp: 0.0,
@@ -323,6 +491,9 @@ pub struct PublicSettings {
     pub username: String,
     pub salt: String,
     pub server_name: String,
+    /// Additional sources merged into the library. `None` means "leave the
+    /// stored list untouched" (used by partial updates).
+    pub extra_servers: Option<Vec<PublicExtraServer>>,
 
     pub replaygain: ReplayGainMode,
     pub replaygain_preamp: f64,
@@ -371,7 +542,11 @@ pub struct PublicSettings {
 
 impl Default for PublicSettings {
     fn default() -> Self {
-        Self::from_settings(&Settings::default())
+        let mut settings = Self::from_settings(&Settings::default());
+        // A default/partial update must not look like an explicit request to
+        // delete every additional source.
+        settings.extra_servers = None;
+        settings
     }
 }
 
@@ -382,6 +557,24 @@ impl PublicSettings {
             username: settings.username.clone(),
             salt: settings.salt.clone(),
             server_name: settings.server_name.clone(),
+            extra_servers: Some(
+                settings
+                    .extra_servers
+                    .iter()
+                    .map(|server| PublicExtraServer {
+                        id: server.id.clone(),
+                        name: server.name.clone(),
+                        url: server.url.clone(),
+                        username: server.username.clone(),
+                        salt: server.salt.clone(),
+                        enabled: server.enabled,
+                        has_password: server.has_password(),
+                        has_token: server.has_token(),
+                        password: None,
+                        token: None,
+                    })
+                    .collect(),
+            ),
             replaygain: settings.replaygain,
             replaygain_preamp: settings.replaygain_preamp,
             volume: settings.volume,
@@ -430,6 +623,9 @@ impl PublicSettings {
         settings.username = self.username.clone();
         settings.salt = self.salt.clone();
         settings.server_name = self.server_name.clone();
+        if let Some(incoming) = self.extra_servers.as_ref() {
+            settings.extra_servers = merge_extra_servers(&settings.extra_servers, incoming);
+        }
         settings.replaygain = self.replaygain;
         settings.replaygain_preamp = self.replaygain_preamp;
         settings.volume = self.volume;
@@ -511,6 +707,91 @@ impl SettingsUpdate {
     }
 }
 
+/// Merge the incoming WebView-safe source list with the stored credentials.
+/// Credentials are preserved by id unless the incoming entry supplies new
+/// values; a changed URL never carries credentials over from the old server.
+fn merge_extra_servers(
+    current: &[ExtraServer],
+    incoming: &[PublicExtraServer],
+) -> Vec<ExtraServer> {
+    let mut used: HashSet<String> = HashSet::new();
+    used.insert(PRIMARY_SERVER_ID.to_string());
+    let mut result = Vec::new();
+
+    for entry in incoming {
+        // Drop entirely blank rows left behind by the "add source" button.
+        if entry.name.trim().is_empty()
+            && entry.url.trim().is_empty()
+            && entry.username.trim().is_empty()
+        {
+            continue;
+        }
+
+        let mut id = entry.id.trim().to_string();
+        if !is_safe_server_id(&id) {
+            id = suggest_server_id(&entry.url);
+        }
+        let mut unique = id.clone();
+        let mut suffix = 2;
+        while used.contains(&unique) {
+            unique = format!("{id}-{suffix}");
+            suffix += 1;
+        }
+        used.insert(unique.clone());
+
+        let previous = current.iter().find(|server| server.id == unique);
+        let mut server = ExtraServer {
+            id: unique,
+            name: entry.name.trim().to_string(),
+            url: entry.url.trim().to_string(),
+            username: entry.username.trim().to_string(),
+            salt: entry.salt.trim().to_string(),
+            password: previous.map(|s| s.password.clone()).unwrap_or_default(),
+            token: previous.map(|s| s.token.clone()).unwrap_or_default(),
+            enabled: entry.enabled,
+        };
+        if previous.is_some_and(|old| old.url.trim() != server.url) {
+            // Never carry stored credentials over to a different server URL.
+            server.password.clear();
+            server.token.clear();
+        }
+        if let Some(password) = entry.password.as_ref() {
+            server.password = password.clone();
+        }
+        if let Some(token) = entry.token.as_ref() {
+            server.token = token.clone();
+        }
+        if server.url.is_empty() || server.username.is_empty() {
+            server.enabled = false;
+        }
+        result.push(server);
+    }
+    result
+}
+
+fn normalize_extra_servers(servers: &mut [ExtraServer]) {
+    let mut used: HashSet<String> = HashSet::new();
+    used.insert(PRIMARY_SERVER_ID.to_string());
+    for (index, server) in servers.iter_mut().enumerate() {
+        let mut id = server.id.trim().to_string();
+        if !is_safe_server_id(&id) {
+            id = suggest_server_id(&server.url);
+        }
+        if used.contains(&id) {
+            id = format!("{}-{}", id, index + 1);
+        }
+        while used.contains(&id) {
+            id.push('_');
+        }
+        used.insert(id.clone());
+        server.id = id;
+        server.name = server.name.trim().to_string();
+        server.url = server.url.trim().to_string();
+        server.username = server.username.trim().to_string();
+        server.salt = server.salt.trim().to_string();
+    }
+}
+
 impl Settings {
     pub fn has_token(&self) -> bool {
         !self.token.trim().is_empty() && !self.salt.trim().is_empty()
@@ -532,20 +813,97 @@ impl Settings {
 
     /// Best-effort host name for display / templates.
     pub fn display_server_name(&self) -> String {
-        if !self.server_name.trim().is_empty() {
-            return self.server_name.trim().to_string();
+        self.primary_source().display_name()
+    }
+
+    /// The primary account, represented as a mergeable source.
+    pub fn primary_source(&self) -> ServerSource {
+        ServerSource {
+            id: PRIMARY_SERVER_ID.to_string(),
+            name: self.server_name.clone(),
+            url: self.server_url.clone(),
+            username: self.username.clone(),
+            salt: self.salt.clone(),
+            password: self.password.clone(),
+            token: self.token.clone(),
+            enabled: true,
+            is_primary: true,
         }
-        let url = self.server_url.trim();
-        let without_scheme = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("http://"))
-            .unwrap_or(url);
-        let host = without_scheme.split('/').next().unwrap_or(without_scheme);
-        if host.is_empty() {
-            "Navidrome".to_string()
-        } else {
-            host.to_string()
+    }
+
+    pub fn extra_source(&self, server: &ExtraServer) -> ServerSource {
+        ServerSource {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            url: server.url.clone(),
+            username: server.username.clone(),
+            salt: server.salt.clone(),
+            password: server.password.clone(),
+            token: server.token.clone(),
+            enabled: server.enabled,
+            is_primary: false,
         }
+    }
+
+    /// All sources in merge order: the primary account first, then any
+    /// additional servers the user has configured.
+    pub fn server_sources(&self) -> Vec<ServerSource> {
+        let mut sources = vec![self.primary_source()];
+        sources.extend(
+            self.extra_servers
+                .iter()
+                .map(|server| self.extra_source(server)),
+        );
+        sources
+    }
+
+    /// Only sources that have a URL, username, and credentials. The primary is
+    /// included only when its account is complete.
+    pub fn configured_server_sources(&self) -> Vec<ServerSource> {
+        self.server_sources()
+            .into_iter()
+            .filter(ServerSource::is_configured)
+            .collect()
+    }
+
+    /// A stable fingerprint of the source set. Used to drop the saved queue and
+    /// catalog cache when the merged library changes identity.
+    pub fn server_fingerprint(&self) -> String {
+        let mut parts: Vec<String> = self
+            .configured_server_sources()
+            .into_iter()
+            .map(|source| {
+                format!(
+                    "{}|{}|{}|{}",
+                    source.id,
+                    source.url.trim().trim_end_matches('/'),
+                    source.username.trim(),
+                    source.enabled
+                )
+            })
+            .collect();
+        if parts.is_empty() {
+            parts.push(format!(
+                "primary|{}|{}|false",
+                self.server_url.trim(),
+                self.username.trim()
+            ));
+        }
+        parts.join(";")
+    }
+
+    /// Display name for the server that owns an item id.
+    pub fn display_server_name_for(&self, id: &str) -> String {
+        if let Some((server_id, _)) = split_server_namespace(id) {
+            if let Some(server) = self
+                .extra_servers
+                .iter()
+                .find(|server| server.id == server_id)
+            {
+                return self.extra_source(server).display_name();
+            }
+        }
+        self.display_server_name()
     }
 }
 
@@ -572,10 +930,12 @@ impl ConfigStore {
     pub fn load_with_secrets(config_dir: PathBuf, secrets: Arc<dyn SecretStore>) -> Self {
         let path = config_dir.join("settings.json");
         let mut settings = read_settings_file(&path);
+        normalize_extra_servers(&mut settings.extra_servers);
 
         let legacy_password = !settings.password.is_empty();
         let legacy_token = !settings.token.is_empty();
         let legacy_relay_token = !settings.session_relay_token.is_empty();
+        let mut legacy_extra_credentials = false;
         let mut migrated_ok = true;
 
         if legacy_password {
@@ -617,7 +977,52 @@ impl ConfigStore {
             }
         }
 
-        if (legacy_password || legacy_token || legacy_relay_token) && migrated_ok {
+        for server in settings.extra_servers.iter_mut() {
+            let password_key = extra_password_key(&server.id);
+            if !server.password.is_empty() {
+                legacy_extra_credentials = true;
+                if let Err(err) = secrets.set(&password_key, &server.password) {
+                    log::warn!(
+                        "could not migrate password for {} to keyring: {err}",
+                        server.id
+                    );
+                    migrated_ok = false;
+                }
+            } else {
+                match secrets.get(&password_key) {
+                    Ok(Some(secret)) => server.password = secret,
+                    Ok(None) => {}
+                    Err(err) => log::warn!(
+                        "could not load password for {} from keyring: {err}",
+                        server.id
+                    ),
+                }
+            }
+
+            let token_key = extra_token_key(&server.id);
+            if !server.token.is_empty() {
+                legacy_extra_credentials = true;
+                if let Err(err) = secrets.set(&token_key, &server.token) {
+                    log::warn!(
+                        "could not migrate token for {} to keyring: {err}",
+                        server.id
+                    );
+                    migrated_ok = false;
+                }
+            } else {
+                match secrets.get(&token_key) {
+                    Ok(Some(secret)) => server.token = secret,
+                    Ok(None) => {}
+                    Err(err) => {
+                        log::warn!("could not load token for {} from keyring: {err}", server.id)
+                    }
+                }
+            }
+        }
+
+        if (legacy_password || legacy_token || legacy_relay_token || legacy_extra_credentials)
+            && migrated_ok
+        {
             if let Err(err) = write_settings_file(&path, &settings) {
                 log::warn!("could not strip migrated credentials from settings.json: {err}");
             }
@@ -659,6 +1064,21 @@ impl ConfigStore {
             self.secrets
                 .set(RELAY_TOKEN_KEY, &settings.session_relay_token)?;
         }
+
+        for server in settings.extra_servers.iter() {
+            let previous = guard.extra_servers.iter().find(|old| old.id == server.id);
+            let old_password = previous.map(|old| old.password.as_str()).unwrap_or("");
+            let old_token = previous.map(|old| old.token.as_str()).unwrap_or("");
+            if server.password != old_password && !server.password.is_empty() {
+                self.secrets
+                    .set(&extra_password_key(&server.id), &server.password)?;
+            }
+            if server.token != old_token && !server.token.is_empty() {
+                self.secrets
+                    .set(&extra_token_key(&server.id), &server.token)?;
+            }
+        }
+
         if password_changed && settings.password.is_empty() {
             self.secrets.delete(PASSWORD_KEY)?;
         }
@@ -667,6 +1087,29 @@ impl ConfigStore {
         }
         if relay_token_changed && settings.session_relay_token.is_empty() {
             self.secrets.delete(RELAY_TOKEN_KEY)?;
+        }
+
+        for old in guard.extra_servers.iter() {
+            let removed = !settings
+                .extra_servers
+                .iter()
+                .any(|server| server.id == old.id);
+            if !removed {
+                continue;
+            }
+            self.secrets.delete(&extra_password_key(&old.id))?;
+            self.secrets.delete(&extra_token_key(&old.id))?;
+        }
+        for server in settings.extra_servers.iter() {
+            let previous = guard.extra_servers.iter().find(|old| old.id == server.id);
+            let old_password = previous.map(|old| old.password.as_str()).unwrap_or("");
+            let old_token = previous.map(|old| old.token.as_str()).unwrap_or("");
+            if server.password != old_password && server.password.is_empty() {
+                self.secrets.delete(&extra_password_key(&server.id))?;
+            }
+            if server.token != old_token && server.token.is_empty() {
+                self.secrets.delete(&extra_token_key(&server.id))?;
+            }
         }
 
         write_settings_file(&self.path, &settings)?;
@@ -1061,5 +1504,276 @@ mod tests {
             eq.resolve_profile(None).map(|p| p.id.as_str()),
             Some("flat")
         );
+    }
+}
+
+#[cfg(test)]
+mod multi_server_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct MemorySecrets {
+        entries: Mutex<HashMap<String, String>>,
+    }
+
+    impl SecretStore for MemorySecrets {
+        fn get(&self, key: &str) -> Result<Option<String>> {
+            Ok(self.entries.lock().unwrap().get(key).cloned())
+        }
+
+        fn set(&self, key: &str, value: &str) -> Result<()> {
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn delete(&self, key: &str) -> Result<()> {
+            self.entries.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "hush-multi-server-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn extra(password: &str, token: &str) -> ExtraServer {
+        ExtraServer {
+            id: "comics".into(),
+            name: "Comics".into(),
+            url: "https://comics.example.com".into(),
+            username: "alice".into(),
+            salt: if token.is_empty() {
+                String::new()
+            } else {
+                "salt".into()
+            },
+            password: password.into(),
+            token: token.into(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn extra_server_credentials_live_in_the_secret_store_not_json() {
+        let dir = temp_dir("credentials");
+        let secrets = Arc::new(MemorySecrets::default());
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
+
+        let settings = Settings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            token: "primary-token".into(),
+            salt: "primary-salt".into(),
+            extra_servers: vec![extra("extra-password", "extra-token")],
+            ..Settings::default()
+        };
+        store.set(settings).unwrap();
+
+        let raw = std::fs::read_to_string(store.path()).unwrap();
+        assert!(!raw.contains("extra-password"));
+        assert!(!raw.contains("extra-token"));
+        assert!(raw.contains("comics.example.com"));
+        assert_eq!(
+            secrets
+                .get(&extra_password_key("comics"))
+                .unwrap()
+                .as_deref(),
+            Some("extra-password")
+        );
+        assert_eq!(
+            secrets.get(&extra_token_key("comics")).unwrap().as_deref(),
+            Some("extra-token")
+        );
+
+        let reloaded = ConfigStore::load_with_secrets(dir.clone(), secrets).get();
+        assert_eq!(reloaded.extra_servers.len(), 1);
+        assert_eq!(reloaded.extra_servers[0].password, "extra-password");
+        assert_eq!(reloaded.extra_servers[0].token, "extra-token");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_an_extra_server_forgets_its_credentials() {
+        let dir = temp_dir("removed");
+        let secrets = Arc::new(MemorySecrets::default());
+        let store = ConfigStore::load_with_secrets(dir.clone(), secrets.clone());
+
+        store
+            .set(Settings {
+                server_url: "https://music.example.com".into(),
+                username: "alice".into(),
+                token: "t".into(),
+                salt: "s".into(),
+                extra_servers: vec![extra("pw", "tok")],
+                ..Settings::default()
+            })
+            .unwrap();
+        assert!(secrets
+            .get(&extra_password_key("comics"))
+            .unwrap()
+            .is_some());
+
+        store
+            .set(Settings {
+                server_url: "https://music.example.com".into(),
+                username: "alice".into(),
+                token: "t".into(),
+                salt: "s".into(),
+                extra_servers: Vec::new(),
+                ..Settings::default()
+            })
+            .unwrap();
+        assert!(secrets
+            .get(&extra_password_key("comics"))
+            .unwrap()
+            .is_none());
+        assert!(secrets.get(&extra_token_key("comics")).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_update_keeps_credentials_for_unchanged_sources() {
+        let current = Settings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            token: "t".into(),
+            salt: "s".into(),
+            extra_servers: vec![extra("old-password", "old-token")],
+            ..Settings::default()
+        };
+        let public: PublicSettings = serde_json::from_str(
+            r#"{
+                "serverUrl": "https://music.example.com",
+                "username": "alice",
+                "extraServers": [{
+                    "id": "comics",
+                    "name": "Comics",
+                    "url": "https://comics.example.com",
+                    "username": "alice",
+                    "salt": "salt",
+                    "enabled": true
+                }]
+            }"#,
+        )
+        .unwrap();
+        let next = SettingsUpdate {
+            settings: public,
+            ..SettingsUpdate::default()
+        }
+        .into_settings(current.clone());
+        assert_eq!(next.extra_servers.len(), 1);
+        assert_eq!(next.extra_servers[0].password, "old-password");
+        assert_eq!(next.extra_servers[0].token, "old-token");
+
+        // Omitted source lists leave everything untouched (partial patches).
+        let mut partial = current.clone();
+        PublicSettings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            ..PublicSettings::default()
+        }
+        .apply_to(&mut partial);
+        assert_eq!(partial.extra_servers.len(), 1);
+        assert_eq!(partial.extra_servers[0].password, "old-password");
+    }
+
+    #[test]
+    fn changing_an_extra_url_never_carries_credentials_over() {
+        let current = Settings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            token: "t".into(),
+            salt: "s".into(),
+            extra_servers: vec![extra("old-password", "old-token")],
+            ..Settings::default()
+        };
+        let incoming = vec![PublicExtraServer {
+            id: "comics".into(),
+            name: "Comics".into(),
+            url: "https://different.example.com".into(),
+            username: "alice".into(),
+            salt: "salt".into(),
+            enabled: true,
+            has_password: true,
+            has_token: true,
+            password: None,
+            token: None,
+        }];
+        let merged = merge_extra_servers(&current.extra_servers, &incoming);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].password.is_empty());
+        assert!(merged[0].token.is_empty());
+    }
+
+    #[test]
+    fn new_credentials_in_an_update_replace_the_stored_values() {
+        let current = Settings {
+            extra_servers: vec![extra("old-password", "old-token")],
+            ..Settings::default()
+        };
+        let incoming = vec![PublicExtraServer {
+            id: "comics".into(),
+            name: "Comics".into(),
+            url: "https://comics.example.com".into(),
+            username: "alice".into(),
+            salt: "new-salt".into(),
+            enabled: true,
+            has_password: false,
+            has_token: false,
+            password: Some("new-password".into()),
+            token: Some("".into()),
+        }];
+        let merged = merge_extra_servers(&current.extra_servers, &incoming);
+        assert_eq!(merged[0].password, "new-password");
+        assert!(merged[0].token.is_empty());
+        assert_eq!(merged[0].salt, "new-salt");
+    }
+
+    #[test]
+    fn invalid_and_duplicate_server_ids_are_normalized() {
+        let mut servers = vec![
+            ExtraServer {
+                id: "bad id!".into(),
+                url: "https://one.example.com".into(),
+                ..ExtraServer::default()
+            },
+            ExtraServer {
+                id: PRIMARY_SERVER_ID.into(),
+                url: "https://two.example.com".into(),
+                ..ExtraServer::default()
+            },
+        ];
+        normalize_extra_servers(&mut servers);
+        assert_ne!(servers[0].id, "bad id!");
+        assert_ne!(servers[1].id, PRIMARY_SERVER_ID);
+        assert_ne!(servers[0].id, servers[1].id);
+    }
+
+    #[test]
+    fn public_settings_report_extra_presence_without_secrets() {
+        let settings = Settings {
+            extra_servers: vec![extra("hidden-password", "hidden-token")],
+            ..Settings::default()
+        };
+        let public = PublicSettings::from_settings(&settings);
+        let raw = serde_json::to_string(&public).unwrap();
+        assert!(!raw.contains("hidden-password"));
+        assert!(!raw.contains("hidden-token"));
+        let listed = public.extra_servers.expect("extra servers").remove(0);
+        assert!(listed.has_password);
+        assert!(listed.has_token);
+        assert!(listed.password.is_none());
     }
 }

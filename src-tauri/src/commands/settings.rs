@@ -21,8 +21,9 @@ pub async fn update_settings(
         let previous = config.get();
         let next = settings.into_settings(previous.clone());
         let saved = config.set(next)?;
-        // A different server or user makes the saved queue and catalog cache meaningless.
-        if previous.server_url != saved.server_url || previous.username != saved.username {
+        // A different server set makes the saved queue and catalog cache
+        // meaningless, and item ids from removed sources would dangle.
+        if previous.server_fingerprint() != saved.server_fingerprint() {
             let _ = session_store.clear();
             let _ = catalog.clear();
         }
@@ -57,5 +58,42 @@ pub async fn test_connection(
     let client = server::build(&merged, http)?;
     let mut info = client.ping().await?;
     info.name = Some(merged.display_server_name());
+    Ok(info)
+}
+
+/// Test one additional source before it is saved. Credentials that the user
+/// left blank are filled in from the stored source with the same id.
+#[tauri::command]
+pub async fn test_server_source(
+    state: State<'_, AppState>,
+    server: crate::config::PublicExtraServer,
+) -> Result<ServerInfo> {
+    let settings = state.config.get();
+    let existing = settings
+        .extra_servers
+        .iter()
+        .find(|stored| stored.id == server.id.trim());
+    let extra = crate::config::ExtraServer {
+        id: server.id.trim().to_string(),
+        name: server.name.trim().to_string(),
+        url: server.url.trim().to_string(),
+        username: server.username.trim().to_string(),
+        salt: server.salt.trim().to_string(),
+        password: server
+            .password
+            .clone()
+            .or_else(|| existing.map(|stored| stored.password.clone()))
+            .unwrap_or_default(),
+        token: server
+            .token
+            .clone()
+            .or_else(|| existing.map(|stored| stored.token.clone()))
+            .unwrap_or_default(),
+        enabled: true,
+    };
+    let source = settings.extra_source(&extra);
+    let client = crate::server::subsonic::SubsonicClient::new_for(&source, state.http.clone())?;
+    let mut info = client.ping().await?;
+    info.name = Some(source.display_name());
     Ok(info)
 }
