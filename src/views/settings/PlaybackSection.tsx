@@ -3,11 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Slider } from "../../components/ui/Slider";
 import { Switch } from "../../components/ui/Switch";
-import { resolveActiveEqProfile } from "../../lib/autoeq";
 import { api } from "../../lib/ipc";
 import {
   type EcoModePreference,
-  useEcoMode,
   useEcoModePreference,
 } from "../../lib/power";
 import { useEqModal } from "../../store/eq";
@@ -44,7 +42,6 @@ export function PlaybackSection({ form, update }: PlaybackSectionProps) {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [ecoPref, setEcoPref] = useEcoModePreference();
-  const ecoActive = useEcoMode();
 
   const loadDevices = useCallback(async () => {
     setLoadingDevices(true);
