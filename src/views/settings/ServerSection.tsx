@@ -148,7 +148,7 @@ export function ServerSection({
           autoCapitalize="none"
           autoCorrect="off"
           aria-invalid={invalidField === "url" ? true : undefined}
-          aria-describedby={invalidField === "url" ? "server-url-help server-test-message" : "server-url-help"}
+          aria-describedby={invalidField === "url" ? "server-test-message" : undefined}
         />
       </div>
 
