@@ -114,17 +114,35 @@ pub fn build(settings: &Settings, http: reqwest::Client) -> Result<Arc<dyn Music
     if sources.is_empty() {
         return Err(HushError::NotConfigured);
     }
-    if sources.len() == 1 && sources[0].is_primary {
-        return Ok(Arc::new(subsonic::SubsonicClient::new_for(
-            &sources[0],
-            http,
-        )?));
-    }
-    let mut clients = Vec::with_capacity(sources.len());
+    let mut clients: Vec<MergedSource> = Vec::with_capacity(sources.len());
+    let mut first_error = None;
     for source in sources {
         let client: Arc<dyn MusicServer> =
-            Arc::new(subsonic::SubsonicClient::new_for(&source, http.clone())?);
+            match subsonic::SubsonicClient::new_for(&source, http.clone()) {
+                Ok(client) => Arc::new(client),
+                // The primary owns every raw id (saved queues, offline files), so
+                // a broken primary is still fatal rather than silently routing
+                // those ids to an additional server.
+                Err(err) if source.is_primary => return Err(err),
+                Err(err) => {
+                    // One malformed additional source (for example a disabled row
+                    // left with a half-typed URL) must not take the whole library
+                    // down.
+                    log::warn!(
+                        "skipping misconfigured music server `{}`: {err}",
+                        source.display_name()
+                    );
+                    first_error.get_or_insert(err);
+                    continue;
+                }
+            };
         clients.push(MergedSource { source, client });
+    }
+    if clients.is_empty() {
+        return Err(first_error.unwrap_or(HushError::NotConfigured));
+    }
+    if clients.len() == 1 && clients[0].source.is_primary {
+        return Ok(clients.pop().expect("one client").client);
     }
     Ok(Arc::new(MergedServer { sources: clients }))
 }
@@ -149,27 +167,38 @@ impl MergedServer {
         self.sources.iter().filter(|source| source.source.enabled)
     }
 
-    fn primary(&self) -> &MergedSource {
+    /// The source that owns raw (unprefixed) ids: the primary account, or the
+    /// first source when the library is backed only by additional servers.
+    fn default_source(&self) -> &MergedSource {
         self.sources
             .iter()
             .find(|source| source.source.is_primary)
             .unwrap_or(&self.sources[0])
     }
 
-    /// Find the source that owns `id`, falling back to the primary server for
-    /// unprefixed ids and for servers that have since been disabled (so a
-    /// queued track can still play).
-    fn route<'a>(&'a self, id: &'a str) -> (&'a MergedSource, &'a str) {
+    fn is_default(&self, source: &MergedSource) -> bool {
+        self.default_source().source.id == source.source.id
+    }
+
+    /// Find the source that owns `id`. Unprefixed ids belong to the default
+    /// source; disabled sources still resolve (so a queued track can finish
+    /// playing), but a namespace whose server was removed is an explicit
+    /// error instead of silently hitting the wrong server with a bogus id.
+    fn route<'a>(&'a self, id: &'a str) -> Result<(&'a MergedSource, &'a str)> {
         if let Some((server_id, raw_id)) = split_server_namespace(id) {
             if let Some(source) = self
                 .sources
                 .iter()
                 .find(|source| source.source.id == server_id)
             {
-                return (source, raw_id);
+                return Ok((source, raw_id));
             }
+            return Err(HushError::Other(
+                "This item belongs to a music server that is no longer configured. Re-add it in Settings → Music server."
+                    .into(),
+            ));
         }
-        (self.primary(), id)
+        Ok((self.default_source(), id))
     }
 
     /// Translate an id from the public namespace to the target source's raw
@@ -177,8 +206,7 @@ impl MergedServer {
     fn local_id<'a>(&self, source: &MergedSource, id: &'a str) -> Option<&'a str> {
         match split_server_namespace(id) {
             Some((server_id, raw_id)) => (server_id == source.source.id).then_some(raw_id),
-            None if source.source.is_primary => Some(id),
-            None => None,
+            None => self.is_default(source).then_some(id),
         }
     }
 
@@ -190,7 +218,7 @@ impl MergedServer {
     }
 
     fn tag(&self, source: &MergedSource, id: &str) -> String {
-        if source.source.is_primary {
+        if self.is_default(source) {
             id.to_string()
         } else {
             namespace_server_id(&source.source.id, id)
@@ -279,43 +307,86 @@ fn interleave<T>(lists: Vec<Vec<T>>) -> Vec<T> {
     }
 }
 
-#[async_trait]
-impl MusicServer for MergedServer {
-    async fn ping(&self) -> Result<ServerInfo> {
-        self.primary().client.ping().await
-    }
+/// Maximum number of items requested from a single source per call. Subsonic
+/// servers commonly cap `search3`/`getAlbumList2` result counts, so a merged
+/// page is assembled from bounded requests instead of one huge one (which a
+/// capped server would silently truncate).
+const MAX_FETCH_CHUNK: u32 = 500;
 
-    async fn artists(&self) -> Result<Vec<Artist>> {
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .artists()
-                    .await
-                    .map(|artists| (source, artists))
-            });
+/// Collect a source's first `limit` items by paging in bounded chunks.
+macro_rules! fetch_prefix {
+    ($limit:expr, |$offset:ident, $want:ident| $call:expr) => {{
+        let limit = $limit;
+        let mut items = Vec::new();
+        let mut cursor: u32 = 0;
+        while cursor < limit {
+            let $want = MAX_FETCH_CHUNK.min(limit - cursor);
+            let $offset = cursor;
+            let batch = $call.await?;
+            let count = u32::try_from(batch.len()).unwrap_or(u32::MAX);
+            items.extend(batch);
+            cursor = cursor.saturating_add(count);
+            if count < $want {
+                break;
+            }
         }
-        let results = futures_util::future::join_all(futures).await;
-        let mut artists = Vec::new();
-        let mut first_error = None;
-        for result in results {
+        Ok::<_, HushError>(items)
+    }};
+}
+
+/// Run a per-source call against every enabled source in parallel, in
+/// configuration order, letting `$visit` transform each successful value.
+///
+/// Fails only when *every* source failed, so one offline server can neither
+/// hide a working library nor turn "end of list" into an error.
+macro_rules! fan_out {
+    ($this:expr, |$source:ident| $call:expr, |$tag:ident, $value:ident| $visit:expr) => {{
+        let mut futures = Vec::new();
+        for $source in $this.enabled() {
+            futures.push(async move { $call.await.map(|$value| ($source, $value)) });
+        }
+        let mut first_error: Option<HushError> = None;
+        let mut succeeded = 0usize;
+        for result in futures_util::future::join_all(futures).await {
             match result {
-                Ok((source, values)) => artists.extend(
-                    values
-                        .into_iter()
-                        .map(|artist| self.tag_artist(source, artist)),
-                ),
+                Ok(($tag, $value)) => {
+                    succeeded += 1;
+                    $visit
+                }
                 Err(err) => {
                     first_error.get_or_insert(err);
                 }
             }
         }
-        if artists.is_empty() {
+        if succeeded == 0 {
             if let Some(err) = first_error {
                 return Err(err);
             }
         }
+    }};
+}
+
+#[async_trait]
+impl MusicServer for MergedServer {
+    async fn ping(&self) -> Result<ServerInfo> {
+        // A merged library is usable while any source answers. The primary is
+        // listed first, so its details win whenever it is reachable.
+        let mut infos = Vec::new();
+        fan_out!(self, |source| source.client.ping(), |_source, info| {
+            infos.push(info);
+        });
+        infos.into_iter().next().ok_or(HushError::NotConfigured)
+    }
+
+    async fn artists(&self) -> Result<Vec<Artist>> {
+        let mut artists = Vec::new();
+        fan_out!(self, |source| source.client.artists(), |source, values| {
+            artists.extend(
+                values
+                    .into_iter()
+                    .map(|artist| self.tag_artist(source, artist)),
+            );
+        });
         artists.sort_by(|a, b| {
             a.name
                 .to_ascii_lowercase()
@@ -326,36 +397,22 @@ impl MusicServer for MergedServer {
 
     async fn artists_page(&self, query: &str, size: u32, offset: u32) -> Result<Vec<Artist>> {
         let fetch = offset.saturating_add(size);
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .artists_page(query, fetch, 0)
-                    .await
-                    .map(|artists| (source, artists))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut artists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => artists.extend(
+        fan_out!(
+            self,
+            |source| async move {
+                fetch_prefix!(fetch, |page_offset, want| {
+                    source.client.artists_page(query, want, page_offset)
+                })
+            },
+            |source, values| {
+                artists.extend(
                     values
                         .into_iter()
                         .map(|artist| self.tag_artist(source, artist)),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if artists.is_empty() {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         artists.sort_by(|a, b| {
             a.name
                 .to_ascii_lowercase()
@@ -366,44 +423,30 @@ impl MusicServer for MergedServer {
 
     async fn album_list(&self, sort: AlbumSort, size: u32, offset: u32) -> Result<Vec<Album>> {
         let fetch = offset.saturating_add(size);
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .album_list(sort, fetch, 0)
-                    .await
-                    .map(|albums| (source, albums))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut lists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => lists.push(
+        fan_out!(
+            self,
+            |source| async move {
+                fetch_prefix!(fetch, |page_offset, want| {
+                    source.client.album_list(sort, want, page_offset)
+                })
+            },
+            |source, values| {
+                lists.push(
                     values
                         .into_iter()
                         .map(|album| self.tag_album(source, album))
                         .collect::<Vec<_>>(),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if lists.iter().all(Vec::is_empty) {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         let mut albums = interleave(lists);
         self.merge_album_order(&mut albums, sort);
         Ok(page(albums, offset, size))
     }
 
     async fn album(&self, id: &str) -> Result<AlbumDetail> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         let detail = source.client.album(raw_id).await?;
         Ok(AlbumDetail {
             album: self.tag_album(source, detail.album),
@@ -416,7 +459,7 @@ impl MusicServer for MergedServer {
     }
 
     async fn artist(&self, id: &str) -> Result<ArtistDetail> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         let detail = source.client.artist(raw_id).await?;
         Ok(ArtistDetail {
             artist: self.tag_artist(source, detail.artist),
@@ -429,46 +472,28 @@ impl MusicServer for MergedServer {
     }
 
     async fn song(&self, id: &str) -> Result<Song> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         Ok(self.tag_song(source, source.client.song(raw_id).await?))
     }
 
     async fn playlists(&self) -> Result<Vec<Playlist>> {
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .playlists()
-                    .await
-                    .map(|playlists| (source, playlists))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut playlists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => playlists.extend(
+        fan_out!(
+            self,
+            |source| source.client.playlists(),
+            |source, values| {
+                playlists.extend(
                     values
                         .into_iter()
                         .map(|playlist| self.tag_playlist(source, playlist)),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if playlists.is_empty() {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         Ok(playlists)
     }
 
     async fn playlist(&self, id: &str) -> Result<PlaylistDetail> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         let detail = source.client.playlist(raw_id).await?;
         Ok(PlaylistDetail {
             playlist: self.tag_playlist(source, detail.playlist),
@@ -481,215 +506,131 @@ impl MusicServer for MergedServer {
     }
 
     async fn search(&self, query: &str) -> Result<SearchResults> {
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .search(query)
-                    .await
-                    .map(|results| (source, results))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut merged = SearchResults::default();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => {
-                    merged.artists.extend(
-                        values
-                            .artists
-                            .into_iter()
-                            .map(|artist| self.tag_artist(source, artist)),
-                    );
-                    merged.albums.extend(
-                        values
-                            .albums
-                            .into_iter()
-                            .map(|album| self.tag_album(source, album)),
-                    );
-                    merged.songs.extend(
-                        values
-                            .songs
-                            .into_iter()
-                            .map(|song| self.tag_song(source, song)),
-                    );
-                }
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+        fan_out!(
+            self,
+            |source| source.client.search(query),
+            |source, values| {
+                merged.artists.extend(
+                    values
+                        .artists
+                        .into_iter()
+                        .map(|artist| self.tag_artist(source, artist)),
+                );
+                merged.albums.extend(
+                    values
+                        .albums
+                        .into_iter()
+                        .map(|album| self.tag_album(source, album)),
+                );
+                merged.songs.extend(
+                    values
+                        .songs
+                        .into_iter()
+                        .map(|song| self.tag_song(source, song)),
+                );
             }
-        }
-        if merged.artists.is_empty() && merged.albums.is_empty() && merged.songs.is_empty() {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         Ok(merged)
     }
 
     async fn songs_page(&self, query: &str, size: u32, offset: u32) -> Result<Vec<Song>> {
         let fetch = offset.saturating_add(size);
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .songs_page(query, fetch, 0)
-                    .await
-                    .map(|songs| (source, songs))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut lists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => lists.push(
+        fan_out!(
+            self,
+            |source| async move {
+                fetch_prefix!(fetch, |page_offset, want| {
+                    source.client.songs_page(query, want, page_offset)
+                })
+            },
+            |source, values| {
+                lists.push(
                     values
                         .into_iter()
                         .map(|song| self.tag_song(source, song))
                         .collect::<Vec<_>>(),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if lists.iter().all(Vec::is_empty) {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         Ok(page(interleave(lists), offset, size))
     }
 
     async fn albums_page(&self, query: &str, size: u32, offset: u32) -> Result<Vec<Album>> {
         let fetch = offset.saturating_add(size);
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .albums_page(query, fetch, 0)
-                    .await
-                    .map(|albums| (source, albums))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut lists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => lists.push(
+        fan_out!(
+            self,
+            |source| async move {
+                fetch_prefix!(fetch, |page_offset, want| {
+                    source.client.albums_page(query, want, page_offset)
+                })
+            },
+            |source, values| {
+                lists.push(
                     values
                         .into_iter()
                         .map(|album| self.tag_album(source, album))
                         .collect::<Vec<_>>(),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if lists.iter().all(Vec::is_empty) {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         Ok(page(interleave(lists), offset, size))
     }
 
     async fn starred(&self) -> Result<SearchResults> {
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .starred()
-                    .await
-                    .map(|results| (source, results))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut merged = SearchResults::default();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => {
-                    merged.artists.extend(
-                        values
-                            .artists
-                            .into_iter()
-                            .map(|artist| self.tag_artist(source, artist)),
-                    );
-                    merged.albums.extend(
-                        values
-                            .albums
-                            .into_iter()
-                            .map(|album| self.tag_album(source, album)),
-                    );
-                    merged.songs.extend(
-                        values
-                            .songs
-                            .into_iter()
-                            .map(|song| self.tag_song(source, song)),
-                    );
-                }
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
-            }
-        }
-        if merged.artists.is_empty() && merged.albums.is_empty() && merged.songs.is_empty() {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        fan_out!(self, |source| source.client.starred(), |source, values| {
+            merged.artists.extend(
+                values
+                    .artists
+                    .into_iter()
+                    .map(|artist| self.tag_artist(source, artist)),
+            );
+            merged.albums.extend(
+                values
+                    .albums
+                    .into_iter()
+                    .map(|album| self.tag_album(source, album)),
+            );
+            merged.songs.extend(
+                values
+                    .songs
+                    .into_iter()
+                    .map(|song| self.tag_song(source, song)),
+            );
+        });
         Ok(merged)
     }
 
     async fn random_songs(&self, size: u32) -> Result<Vec<Song>> {
-        let sources: Vec<&MergedSource> = self.enabled().collect();
-        if sources.is_empty() {
+        let sources = self.enabled().count() as u32;
+        if sources == 0 {
             return Ok(Vec::new());
         }
-        let per_source = (size / sources.len() as u32).max(1);
-        let mut futures = Vec::new();
-        for source in sources {
-            futures.push(async move {
-                source
-                    .client
-                    .random_songs(per_source)
-                    .await
-                    .map(|songs| (source, songs))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
-        let mut songs = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => {
-                    songs.extend(values.into_iter().map(|song| self.tag_song(source, song)))
-                }
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+        // Round up so the merged page can still reach `size`, and interleave so
+        // one large source cannot fill every slot.
+        let per_source = size.div_ceil(sources).max(1);
+        let mut lists = Vec::new();
+        fan_out!(
+            self,
+            |source| source.client.random_songs(per_source),
+            |source, values| {
+                lists.push(
+                    values
+                        .into_iter()
+                        .map(|song| self.tag_song(source, song))
+                        .collect::<Vec<_>>(),
+                );
             }
-        }
-        if songs.is_empty() {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
+        let mut songs = interleave(lists);
         songs.truncate(size as usize);
         Ok(songs)
     }
 
     async fn similar_songs(&self, id: &str, count: u32) -> Result<Vec<Song>> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         let songs = source.client.similar_songs(raw_id, count).await?;
         Ok(songs
             .into_iter()
@@ -698,46 +639,32 @@ impl MusicServer for MergedServer {
     }
 
     async fn lyrics(&self, id: &str) -> Result<Lyrics> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         source.client.lyrics(raw_id).await
     }
 
     async fn genres(&self) -> Result<Vec<Genre>> {
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move { source.client.genres().await });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut genres: Vec<Genre> = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok(values) => {
-                    for genre in values {
-                        if let Some(existing) = genres.iter_mut().find(|g| g.value == genre.value) {
-                            existing.song_count = match (existing.song_count, genre.song_count) {
-                                (Some(a), Some(b)) => Some(a + b),
-                                (None, other) | (other, None) => other,
-                            };
-                            existing.album_count = match (existing.album_count, genre.album_count) {
-                                (Some(a), Some(b)) => Some(a + b),
-                                (None, other) | (other, None) => other,
-                            };
-                        } else {
-                            genres.push(genre);
-                        }
+        fan_out!(self, |source| source.client.genres(), |_source, values| {
+            for genre in values {
+                match genres
+                    .iter_mut()
+                    .find(|existing| existing.value.eq_ignore_ascii_case(&genre.value))
+                {
+                    Some(existing) => {
+                        existing.song_count = match (existing.song_count, genre.song_count) {
+                            (Some(a), Some(b)) => Some(a + b),
+                            (None, other) | (other, None) => other,
+                        };
+                        existing.album_count = match (existing.album_count, genre.album_count) {
+                            (Some(a), Some(b)) => Some(a + b),
+                            (None, other) | (other, None) => other,
+                        };
                     }
-                }
-                Err(err) => {
-                    first_error.get_or_insert(err);
+                    None => genres.push(genre),
                 }
             }
-        }
-        if genres.is_empty() {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        });
         genres.sort_by(|a, b| {
             a.value
                 .to_ascii_lowercase()
@@ -748,73 +675,45 @@ impl MusicServer for MergedServer {
 
     async fn songs_by_genre(&self, genre: &str, size: u32, offset: u32) -> Result<Vec<Song>> {
         let fetch = offset.saturating_add(size);
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .songs_by_genre(genre, fetch, 0)
-                    .await
-                    .map(|songs| (source, songs))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut lists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => lists.push(
+        fan_out!(
+            self,
+            |source| async move {
+                fetch_prefix!(fetch, |page_offset, want| {
+                    source.client.songs_by_genre(genre, want, page_offset)
+                })
+            },
+            |source, values| {
+                lists.push(
                     values
                         .into_iter()
                         .map(|song| self.tag_song(source, song))
                         .collect::<Vec<_>>(),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if lists.iter().all(Vec::is_empty) {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         Ok(page(interleave(lists), offset, size))
     }
 
     async fn albums_by_genre(&self, genre: &str, size: u32, offset: u32) -> Result<Vec<Album>> {
         let fetch = offset.saturating_add(size);
-        let mut futures = Vec::new();
-        for source in self.enabled() {
-            futures.push(async move {
-                source
-                    .client
-                    .albums_by_genre(genre, fetch, 0)
-                    .await
-                    .map(|albums| (source, albums))
-            });
-        }
-        let results = futures_util::future::join_all(futures).await;
         let mut lists = Vec::new();
-        let mut first_error = None;
-        for result in results {
-            match result {
-                Ok((source, values)) => lists.push(
+        fan_out!(
+            self,
+            |source| async move {
+                fetch_prefix!(fetch, |page_offset, want| {
+                    source.client.albums_by_genre(genre, want, page_offset)
+                })
+            },
+            |source, values| {
+                lists.push(
                     values
                         .into_iter()
                         .map(|album| self.tag_album(source, album))
                         .collect::<Vec<_>>(),
-                ),
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+                );
             }
-        }
-        if lists.iter().all(Vec::is_empty) {
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        );
         Ok(page(interleave(lists), offset, size))
     }
 
@@ -826,10 +725,10 @@ impl MusicServer for MergedServer {
     ) -> Result<PlaylistDetail> {
         // Route by an existing playlist id or the first song. A playlist lives
         // on one server, so every referenced id must belong to that source.
-        let target = playlist_id
-            .or_else(|| song_ids.first().map(String::as_str))
-            .map(|id| self.route(id).0)
-            .unwrap_or_else(|| self.primary());
+        let target = match playlist_id.or_else(|| song_ids.first().map(String::as_str)) {
+            Some(id) => self.route(id)?.0,
+            None => self.default_source(),
+        };
         let local_playlist_id = match playlist_id {
             Some(id) => Some(
                 self.local_id(target, id)
@@ -867,7 +766,7 @@ impl MusicServer for MergedServer {
         song_ids_to_add: &[String],
         song_indexes_to_remove: &[u32],
     ) -> Result<()> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         let mut local_song_ids = Vec::with_capacity(song_ids_to_add.len());
         for song_id in song_ids_to_add {
             local_song_ids.push(
@@ -889,33 +788,37 @@ impl MusicServer for MergedServer {
     }
 
     async fn delete_playlist(&self, id: &str) -> Result<()> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         source.client.delete_playlist(raw_id).await
     }
 
     async fn scrobble(&self, id: &str, submission: bool) -> Result<()> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         source.client.scrobble(raw_id, submission).await
     }
 
     async fn set_star(&self, kind: StarKind, id: &str, starred: bool) -> Result<()> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         source.client.set_star(kind, raw_id, starred).await
     }
 
     async fn set_rating(&self, id: &str, rating: u32) -> Result<()> {
-        let (source, raw_id) = self.route(id);
+        let (source, raw_id) = self.route(id)?;
         source.client.set_rating(raw_id, rating).await
     }
 
     fn stream_url(&self, id: &str) -> String {
-        let (source, raw_id) = self.route(id);
-        source.client.stream_url(raw_id)
+        match self.route(id) {
+            Ok((source, raw_id)) => source.client.stream_url(raw_id),
+            Err(_) => String::new(),
+        }
     }
 
     fn cover_url(&self, id: &str, size: u32) -> String {
-        let (source, raw_id) = self.route(id);
-        source.client.cover_url(raw_id, size)
+        match self.route(id) {
+            Ok((source, raw_id)) => source.client.cover_url(raw_id, size),
+            Err(_) => String::new(),
+        }
     }
 }
 
@@ -1282,5 +1185,111 @@ mod merge_tests {
             }],
         };
         assert!(server.artists().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_missing_page_does_not_surface_another_sources_failure() {
+        let mut server = merged();
+        if let Some(source) = server
+            .sources
+            .iter_mut()
+            .find(|source| source.source.id == "comics")
+        {
+            source.client = Arc::new(FakeServer {
+                fail: true,
+                ..FakeServer::new("comics.example.com")
+            });
+        }
+        // Past the end of the only reachable source's list: an empty page, not
+        // an error caused by the offline source.
+        let page = server
+            .songs_page("", 10, 5)
+            .await
+            .expect("end of list is not an error");
+        assert!(page.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ids_from_a_removed_source_are_an_explicit_error() {
+        let server = merged();
+        assert!(server.song("@hush/gone/raw").await.is_err());
+        assert!(server.album("@hush/gone/raw").await.is_err());
+        assert!(server
+            .create_playlist(Some("Mix"), None, &["@hush/gone/raw".into()])
+            .await
+            .is_err());
+        // URL builders return an empty string, which callers treat as a
+        // playback/cover failure instead of hitting the primary with a bogus id.
+        assert!(server.stream_url("@hush/gone/raw").is_empty());
+        assert!(server.cover_url("@hush/gone/raw", 300).is_empty());
+        // Known sources keep working.
+        assert_eq!(
+            server.stream_url("raw"),
+            "https://music.example.com/stream?id=raw"
+        );
+    }
+
+    #[tokio::test]
+    async fn ping_succeeds_while_any_source_answers() {
+        let mut server = merged();
+        if let Some(source) = server
+            .sources
+            .iter_mut()
+            .find(|source| source.source.id == "comics")
+        {
+            source.client = Arc::new(FakeServer {
+                fail: true,
+                ..FakeServer::new("comics.example.com")
+            });
+        }
+        assert!(server.ping().await.is_ok());
+    }
+
+    #[test]
+    fn build_skips_a_malformed_source_instead_of_failing() {
+        let settings = crate::config::Settings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            token: "t".into(),
+            salt: "s".into(),
+            extra_servers: vec![crate::config::ExtraServer {
+                id: "broken".into(),
+                url: "https://[".into(),
+                username: "alice".into(),
+                token: "t".into(),
+                salt: "s".into(),
+                enabled: false,
+                ..crate::config::ExtraServer::default()
+            }],
+            ..crate::config::Settings::default()
+        };
+        assert!(build(&settings, reqwest::Client::new()).is_ok());
+
+        // With no usable source left the construction error surfaces.
+        let only_broken = crate::config::Settings {
+            extra_servers: settings.extra_servers.clone(),
+            ..crate::config::Settings::default()
+        };
+        assert!(build(&only_broken, reqwest::Client::new()).is_err());
+
+        // A broken primary stays fatal: raw ids must never be re-routed to an
+        // additional source.
+        let broken_primary = crate::config::Settings {
+            server_url: "https://[".into(),
+            username: "alice".into(),
+            token: "t".into(),
+            salt: "s".into(),
+            extra_servers: vec![crate::config::ExtraServer {
+                id: "comics".into(),
+                url: "https://comics.example.com".into(),
+                username: "alice".into(),
+                token: "t".into(),
+                salt: "s".into(),
+                enabled: true,
+                ..crate::config::ExtraServer::default()
+            }],
+            ..crate::config::Settings::default()
+        };
+        assert!(build(&broken_primary, reqwest::Client::new()).is_err());
     }
 }

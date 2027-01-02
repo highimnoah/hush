@@ -291,10 +291,14 @@ pub fn run() {
 
             let settings = state.config.get();
             let cache_key = match &target {
-                // Scope the key to the configured server: two servers can hand
-                // out the same cover id for different artwork.
+                // Scope the key to the server that *owns* the item: two servers
+                // can hand out the same cover id for different artwork, and an
+                // additional source's URL can change while its id stays.
                 Target::Cover { size, cover_id } => {
-                    format!("cover:{}:{size}:{cover_id}", settings.server_url.trim())
+                    format!(
+                        "cover:{}:{size}:{cover_id}",
+                        settings.source_url_for(cover_id)
+                    )
                 }
                 Target::External { url } => format!("url:{url}"),
             };

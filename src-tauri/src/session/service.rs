@@ -13,7 +13,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{server_id_for_url, SessionCommand, SessionRole, SessionSnapshot, SyncStatus};
+use super::{
+    relocate_track, server_id_for_settings, SessionCommand, SessionRole, SessionSnapshot,
+    SyncStatus,
+};
 use crate::config::{ConfigStore, Settings};
 use crate::player::{Command, PlaybackStatus, PlayerHandle, PlayerSnapshot};
 
@@ -133,6 +136,7 @@ pub async fn run(
         local.clone(),
         local_notify.clone(),
         in_session.clone(),
+        config.clone(),
     );
 
     let settings = config.get();
@@ -257,7 +261,7 @@ impl Controller {
         ClientMessage::Hello {
             name: self.name.clone(),
             protocol: PROTOCOL_VERSION,
-            server_id: server_id_for_url(&settings.server_url),
+            server_id: server_id_for_settings(settings),
             is_private,
         }
     }
@@ -277,7 +281,7 @@ impl Controller {
 
     fn ensure_presence_connection(&mut self) {
         let settings = self.config.get();
-        let server_id = server_id_for_url(&settings.server_url);
+        let server_id = server_id_for_settings(&settings);
         if server_id.is_none() {
             // Not configured for a music server yet: close any idle presence socket.
             if self.role == SessionRole::None && self.pending_role.is_none() {
@@ -327,7 +331,7 @@ impl Controller {
         let settings = self.config.get();
         let new_name = display_name(&settings);
         let new_url = relay_url(&settings);
-        let new_server = server_id_for_url(&settings.server_url);
+        let new_server = server_id_for_settings(&settings);
 
         if self.role == SessionRole::None {
             self.is_private = settings.session_private;
@@ -395,7 +399,7 @@ impl Controller {
             self.connected = false;
             let url = relay_url(&settings);
             self.active_relay_url = Some(url.clone());
-            self.active_server_id = server_id_for_url(&settings.server_url);
+            self.active_server_id = server_id_for_settings(&settings);
             let hello = self.hello_message(&settings, settings.session_private);
             self.start_connection(url, vec![hello, ClientMessage::Create { is_private }]);
         }
@@ -425,7 +429,7 @@ impl Controller {
             self.connected = false;
             let url = relay_url(&settings);
             self.active_relay_url = Some(url.clone());
-            self.active_server_id = server_id_for_url(&settings.server_url);
+            self.active_server_id = server_id_for_settings(&settings);
             let hello = self.hello_message(&settings, settings.session_private);
             self.start_connection(url, vec![hello, ClientMessage::Join { code }]);
         }
@@ -452,7 +456,7 @@ impl Controller {
             self.connected = false;
             let url = relay_url(&settings);
             self.active_relay_url = Some(url.clone());
-            self.active_server_id = server_id_for_url(&settings.server_url);
+            self.active_server_id = server_id_for_settings(&settings);
             let hello = self.hello_message(&settings, settings.session_private);
             self.start_connection(url, vec![hello, ClientMessage::JoinUser { target_id }]);
         }
@@ -716,9 +720,15 @@ impl Controller {
                     self.send_sync_req();
                 }
             }
-            ServerMessage::State { state } => {
+            ServerMessage::State { mut state } => {
                 if self.role != SessionRole::Guest {
                     return;
+                }
+                // Host ids are namespaced with the host's own source ids; map
+                // them onto this instance's sources before comparing/loading.
+                let settings = self.config.get();
+                if let Some(track) = state.track.take() {
+                    state.track = Some(relocate_track(&settings, track));
                 }
                 let changed = self
                     .last_host_state
@@ -772,6 +782,13 @@ impl Controller {
                 play_next,
             } => {
                 let is_self = self.my_id.as_deref() == Some(from_id.as_str());
+                // A queued track from another instance carries that instance's
+                // namespaced ids; translate them before the host applies them.
+                let track = if is_self {
+                    track
+                } else {
+                    relocate_track(&self.config.get(), track)
+                };
                 let payload = QueueAddEventPayload {
                     from_id,
                     from_name,
@@ -1230,13 +1247,18 @@ fn install_listeners(
     local: Arc<Mutex<LocalPlayback>>,
     notify: Arc<Notify>,
     in_session: Arc<AtomicBool>,
+    config: Arc<ConfigStore>,
 ) {
     let state_local = local.clone();
     let state_notify = notify;
     app.listen("player://state", move |event| {
         if let Ok(snapshot) = serde_json::from_str::<PlayerSnapshot>(event.payload()) {
             if let Ok(mut guard) = state_local.lock() {
+                let settings = config.get();
                 guard.track = snapshot.track.map(|track| SessionTrack {
+                    // Hashed source identity so a peer with the same music
+                    // server can map a namespaced id onto its own source.
+                    source_id: settings.source_identity_for(&track.id),
                     id: track.id,
                     title: track.title,
                     artist: track.artist.unwrap_or_default(),

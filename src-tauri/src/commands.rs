@@ -78,11 +78,9 @@ async fn lrcred_lyrics(
 }
 
 fn catalog_server_key(settings: &Settings) -> String {
-    format!(
-        "{}|{}",
-        settings.server_url.trim().trim_end_matches('/'),
-        settings.username.trim()
-    )
+    // The cached catalog describes the *merged* library, so its key has to
+    // cover every contributing source, not just the primary account.
+    settings.server_fingerprint()
 }
 
 mod settings;

@@ -18,6 +18,7 @@ import { useNavigate } from "react-router-dom";
 
 import { api } from "../../lib/ipc";
 import { radioPath, type RadioNavState } from "../../lib/radio";
+import { sameServer } from "../../lib/serverSources";
 import { songToTrack } from "../../lib/track";
 import type { Playlist, Song } from "../../lib/types";
 import { usePresence } from "../../lib/usePresence";
@@ -132,6 +133,12 @@ export function SongContextMenu() {
         });
     }
   };
+
+  // A playlist can only hold tracks from the server that owns it, so only
+  // offer playlists that live on this track's server.
+  const serverPlaylists = shownMenu
+    ? (playlists ?? []).filter((item) => sameServer(item.id, shownMenu.song.id))
+    : [];
 
   const addToPlaylist = async (target: Playlist) => {
     if (!contextSong || busy) return;
@@ -397,7 +404,7 @@ export function SongContextMenu() {
             {loadingPlaylists ? (
               <div className={ui.menuNote}>Loading…</div>
             ) : null}
-            {playlists?.map((item) => (
+            {serverPlaylists.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -411,6 +418,11 @@ export function SongContextMenu() {
             ))}
             {playlists && !playlists.length ? (
               <div className={ui.menuNote}>No playlists yet.</div>
+            ) : null}
+            {playlists?.length && !serverPlaylists.length ? (
+              <div className={ui.menuNote}>
+                No playlists on this track&apos;s server yet.
+              </div>
             ) : null}
             <div className={ui.menuDivider} />
             <button

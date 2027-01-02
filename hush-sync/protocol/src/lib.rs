@@ -98,6 +98,14 @@ pub struct SessionTrack {
     pub album: String,
     pub cover_art: Option<String>,
     pub duration: f64,
+    /// Hashed identity (`server_id_for_url`) of the music-server source that
+    /// owns `id`. A sending instance with merged libraries sets this so a
+    /// receiving instance can map the id onto its own source for the same
+    /// server. Hashed rather than raw so the relay never learns server URLs.
+    /// Optional: older peers omit it, and it is absent for a single-source
+    /// primary library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

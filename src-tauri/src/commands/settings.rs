@@ -21,11 +21,15 @@ pub async fn update_settings(
         let previous = config.get();
         let next = settings.into_settings(previous.clone());
         let saved = config.set(next)?;
-        // A different server set makes the saved queue and catalog cache
-        // meaningless, and item ids from removed sources would dangle.
+        // A different source set means the catalog cache describes a different
+        // set of tracks.
         if previous.server_fingerprint() != saved.server_fingerprint() {
-            let _ = session_store.clear();
             let _ = catalog.clear();
+        }
+        // Only drop the saved queue when ids it may contain stopped resolving:
+        // adding or disabling a source keeps every existing id valid.
+        if !previous.sources_removed_or_moved(&saved).is_empty() {
+            let _ = session_store.clear();
         }
         Ok(saved)
     })
@@ -62,33 +66,51 @@ pub async fn test_connection(
 }
 
 /// Test one additional source before it is saved. Credentials that the user
-/// left blank are filled in from the stored source with the same id.
+/// left blank are filled in from the stored source with the same id — but only
+/// while the submitted URL still points at that stored server, so a stored
+/// secret is never replayed against a different host.
 #[tauri::command]
 pub async fn test_server_source(
     state: State<'_, AppState>,
     server: crate::config::PublicExtraServer,
 ) -> Result<ServerInfo> {
     let settings = state.config.get();
-    let existing = settings
+    let url = server.url.trim().to_string();
+    let stored = settings
         .extra_servers
         .iter()
-        .find(|stored| stored.id == server.id.trim());
+        .find(|stored| stored.id == server.id.trim())
+        .filter(|stored| crate::config::same_server_url(&stored.url, &url));
+    let password = server
+        .password
+        .clone()
+        .or_else(|| stored.map(|stored| stored.password.clone()))
+        .unwrap_or_default();
+    let token = server
+        .token
+        .clone()
+        .or_else(|| stored.map(|stored| stored.token.clone()))
+        .unwrap_or_default();
+    let salt = server.salt.trim().to_string();
+    if password.is_empty() && token.trim().is_empty() {
+        return Err(HushError::Config(
+            "Enter this source's password or API token. Stored credentials are only reused for the URL they were saved for."
+                .into(),
+        ));
+    }
+    if !token.trim().is_empty() && salt.is_empty() {
+        return Err(HushError::Config(
+            "Enter the salt that matches this source's API token.".into(),
+        ));
+    }
     let extra = crate::config::ExtraServer {
         id: server.id.trim().to_string(),
         name: server.name.trim().to_string(),
-        url: server.url.trim().to_string(),
+        url,
         username: server.username.trim().to_string(),
-        salt: server.salt.trim().to_string(),
-        password: server
-            .password
-            .clone()
-            .or_else(|| existing.map(|stored| stored.password.clone()))
-            .unwrap_or_default(),
-        token: server
-            .token
-            .clone()
-            .or_else(|| existing.map(|stored| stored.token.clone()))
-            .unwrap_or_default(),
+        salt,
+        password,
+        token,
         enabled: true,
     };
     let source = settings.extra_source(&extra);

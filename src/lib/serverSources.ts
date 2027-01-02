@@ -99,3 +99,27 @@ export function serverSourcesSignature(settings: Settings): string {
     })),
   );
 }
+
+/** Prefix that namespaces item ids belonging to an additional server. */
+const NAMESPACE_PREFIX = "@hush/";
+
+/**
+ * Server namespace encoded in an item id, or `null` for the primary server.
+ * Mirrors the Rust `split_server_namespace` helper.
+ */
+export function sourceNamespace(id: string): string | null {
+  if (!id.startsWith(NAMESPACE_PREFIX)) return null;
+  const rest = id.slice(NAMESPACE_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) return null;
+  return rest.slice(0, slash);
+}
+
+/**
+ * Whether two item ids belong to the same music server. A playlist can only
+ * hold tracks from the server that owns it, so this decides which playlists an
+ * "add to playlist" action may offer.
+ */
+export function sameServer(left: string, right: string): boolean {
+  return sourceNamespace(left) === sourceNamespace(right);
+}

@@ -769,6 +769,31 @@ fn merge_extra_servers(
     result
 }
 
+/// Compare two server URLs the way a user would: ignoring surrounding
+/// whitespace, case in the scheme/host, and trailing slashes, while keeping
+/// the path (which may be case sensitive on a reverse proxy).
+pub(crate) fn same_server_url(left: &str, right: &str) -> bool {
+    fn normalize(value: &str) -> String {
+        let trimmed = value.trim().trim_end_matches('/');
+        match url::Url::parse(trimmed) {
+            Ok(parsed) => {
+                let scheme = parsed.scheme().to_ascii_lowercase();
+                let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+                let port = parsed
+                    .port()
+                    .map(|port| format!(":{port}"))
+                    .unwrap_or_default();
+                format!(
+                    "{scheme}://{host}{port}{}",
+                    parsed.path().trim_end_matches('/')
+                )
+            }
+            Err(_) => trimmed.to_string(),
+        }
+    }
+    normalize(left) == normalize(right)
+}
+
 fn normalize_extra_servers(servers: &mut [ExtraServer]) {
     let mut used: HashSet<String> = HashSet::new();
     used.insert(PRIMARY_SERVER_ID.to_string());
@@ -858,7 +883,9 @@ impl Settings {
     }
 
     /// Only sources that have a URL, username, and credentials. The primary is
-    /// included only when its account is complete.
+    /// included only when its account is complete. Disabled sources are kept:
+    /// they contribute nothing to the list views, but their item ids still
+    /// need a client so a queued track can finish playing.
     pub fn configured_server_sources(&self) -> Vec<ServerSource> {
         self.server_sources()
             .into_iter()
@@ -866,8 +893,18 @@ impl Settings {
             .collect()
     }
 
-    /// A stable fingerprint of the source set. Used to drop the saved queue and
-    /// catalog cache when the merged library changes identity.
+    /// Sources that actually contribute to the merged library: configured and
+    /// enabled. Mirrors the WebView's `isConfigured` check, so "configured"
+    /// means the same thing on both sides.
+    pub fn library_server_sources(&self) -> Vec<ServerSource> {
+        self.configured_server_sources()
+            .into_iter()
+            .filter(|source| source.enabled)
+            .collect()
+    }
+
+    /// A stable fingerprint of the source set. Used to invalidate the catalog
+    /// cache when the merged library changes identity.
     pub fn server_fingerprint(&self) -> String {
         let mut parts: Vec<String> = self
             .configured_server_sources()
@@ -890,6 +927,51 @@ impl Settings {
             ));
         }
         parts.join(";")
+    }
+
+    /// Sources that a saved queue can no longer replay after moving from
+    /// `self` to `next`: removed sources, and sources whose URL or account
+    /// changed (their stored ids would route to a different server). Adding or
+    /// disabling a source leaves existing ids intact, so the queue survives.
+    pub fn sources_removed_or_moved(&self, next: &Settings) -> Vec<String> {
+        let next_sources = next.configured_server_sources();
+        self.configured_server_sources()
+            .into_iter()
+            .filter(|old| {
+                !next_sources.iter().any(|new| {
+                    new.id == old.id
+                        && same_server_url(&new.url, &old.url)
+                        && new.username.trim() == old.username.trim()
+                })
+            })
+            .map(|old| old.id)
+            .collect()
+    }
+
+    /// URL of the server that owns an item id. Falls back to the primary.
+    pub fn source_url_for(&self, id: &str) -> String {
+        if let Some((server_id, _)) = split_server_namespace(id) {
+            if let Some(server) = self
+                .extra_servers
+                .iter()
+                .find(|server| server.id == server_id)
+            {
+                return server.url.trim().to_string();
+            }
+        }
+        self.server_url.trim().to_string()
+    }
+
+    /// Best-effort identity for the source that owns an item id, as a hashed
+    /// URL. Used when publishing a track to a Listen Together session so a
+    /// receiver can map the id onto its own source for the same server.
+    pub fn source_identity_for(&self, id: &str) -> Option<String> {
+        let url = self.source_url_for(id);
+        if url.is_empty() {
+            None
+        } else {
+            crate::session::server_id_for_url(&url)
+        }
     }
 
     /// Display name for the server that owns an item id.
@@ -1775,5 +1857,105 @@ mod multi_server_tests {
         assert!(listed.has_password);
         assert!(listed.has_token);
         assert!(listed.password.is_none());
+    }
+
+    fn primary_settings() -> Settings {
+        Settings {
+            server_url: "https://music.example.com".into(),
+            username: "alice".into(),
+            token: "t".into(),
+            salt: "s".into(),
+            extra_servers: vec![extra("pw", "tok")],
+            ..Settings::default()
+        }
+    }
+
+    fn toggled(settings: &Settings, enabled: bool) -> Settings {
+        let mut next = settings.clone();
+        next.extra_servers[0].enabled = enabled;
+        next
+    }
+
+    #[test]
+    fn library_sources_only_include_enabled_sources() {
+        let settings = primary_settings();
+        assert_eq!(settings.configured_server_sources().len(), 2);
+        let library: Vec<String> = settings
+            .library_server_sources()
+            .into_iter()
+            .map(|source| source.id)
+            .collect();
+        assert_eq!(library, vec!["primary".to_string(), "comics".to_string()]);
+
+        let disabled = toggled(&settings, false);
+        let library: Vec<String> = disabled
+            .library_server_sources()
+            .into_iter()
+            .map(|source| source.id)
+            .collect();
+        assert_eq!(library, vec!["primary".to_string()]);
+        // The disabled source keeps a client so its queued ids still resolve.
+        assert_eq!(disabled.configured_server_sources().len(), 2);
+    }
+
+    #[test]
+    fn queue_invalidation_only_covers_removed_or_moved_sources() {
+        let base = primary_settings();
+
+        // Enabling or disabling a source keeps existing ids valid.
+        assert!(base
+            .sources_removed_or_moved(&toggled(&base, false))
+            .is_empty());
+
+        // Adding a source keeps existing ids valid.
+        let mut added = base.clone();
+        added.extra_servers.push(ExtraServer {
+            id: "later".into(),
+            url: "https://later.example.com".into(),
+            username: "alice".into(),
+            token: "t".into(),
+            salt: "s".into(),
+            enabled: true,
+            ..ExtraServer::default()
+        });
+        assert!(base.sources_removed_or_moved(&added).is_empty());
+
+        // Removing a source invalidates its ids.
+        let mut removed = base.clone();
+        removed.extra_servers.clear();
+        assert_eq!(
+            base.sources_removed_or_moved(&removed),
+            vec!["comics".to_string()]
+        );
+
+        // Pointing it at a different server invalidates them too.
+        let mut moved = base.clone();
+        moved.extra_servers[0].url = "https://elsewhere.example.com".into();
+        assert_eq!(
+            base.sources_removed_or_moved(&moved),
+            vec!["comics".to_string()]
+        );
+    }
+
+    #[test]
+    fn source_urls_and_identities_follow_the_id_namespace() {
+        let settings = primary_settings();
+        assert_eq!(settings.source_url_for("raw"), "https://music.example.com");
+        assert_eq!(
+            settings.source_url_for("@hush/comics/raw"),
+            "https://comics.example.com"
+        );
+        // Unknown namespaces fall back to the primary for display purposes.
+        assert_eq!(
+            settings.source_url_for("@hush/gone/raw"),
+            "https://music.example.com"
+        );
+
+        assert!(settings.source_identity_for("raw").is_some());
+        assert_ne!(
+            settings.source_identity_for("raw"),
+            settings.source_identity_for("@hush/comics/raw")
+        );
+        assert!(settings.source_identity_for("@hush/gone/raw").is_some());
     }
 }

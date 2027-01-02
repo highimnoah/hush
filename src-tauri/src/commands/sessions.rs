@@ -62,9 +62,12 @@ pub fn session_get_state(state: State<'_, AppState>) -> crate::session::SessionS
 #[tauri::command]
 pub fn session_queue_add(
     state: State<'_, AppState>,
-    track: hush_session_protocol::SessionTrack,
+    mut track: hush_session_protocol::SessionTrack,
     play_next: Option<bool>,
 ) {
+    // Stamp the track with the (hashed) identity of the local source that owns
+    // it, so the host can map it onto the same music server on its side.
+    track.source_id = state.config.get().source_identity_for(&track.id);
     state.session.queue_add(track, play_next.unwrap_or(false));
 }
 
@@ -94,7 +97,7 @@ pub async fn session_list_rooms(
 ) -> Result<Vec<hush_session_protocol::PublicRoom>> {
     let settings = state.config.get();
     let base = relay_http_base(&settings);
-    let url = match crate::session::server_id_for_url(&settings.server_url) {
+    let url = match crate::session::server_id_for_settings(&settings) {
         Some(server_id) => format!("{base}/rooms?server_id={server_id}"),
         None => format!("{base}/rooms"),
     };
@@ -126,7 +129,7 @@ pub async fn session_list_listeners(
     state: State<'_, AppState>,
 ) -> Result<Vec<hush_session_protocol::PublicListener>> {
     let settings = state.config.get();
-    let Some(server_id) = crate::session::server_id_for_url(&settings.server_url) else {
+    let Some(server_id) = crate::session::server_id_for_settings(&settings) else {
         return Ok(Vec::new());
     };
     let base = relay_http_base(&settings);

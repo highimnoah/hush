@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   formToPublicSource,
   newServerId,
+  sameServer,
   serverSourcesSignature,
   serverSourceToForm,
+  sourceNamespace,
   validateServerSource,
 } from "./serverSources";
 import type { ServerSource, Settings } from "./types";
@@ -82,6 +84,19 @@ describe("server sources", () => {
     expect(validateServerSource({ ...base, authMode: "token", username: " " })).toContain(
       "username",
     );
+  });
+
+  it("reads the server namespace from namespaced item ids", () => {
+    expect(sourceNamespace("raw-id")).toBeNull();
+    expect(sourceNamespace("@hush/comics/raw-id")).toBe("comics");
+    expect(sourceNamespace("@hush/comics/a/b/c")).toBe("comics");
+    expect(sourceNamespace("@hush//odd")).toBeNull();
+    expect(sourceNamespace("not@hush/comics")).toBeNull();
+
+    expect(sameServer("raw", "other-raw")).toBe(true);
+    expect(sameServer("@hush/a/x", "@hush/a/y")).toBe(true);
+    expect(sameServer("@hush/a/x", "@hush/b/y")).toBe(false);
+    expect(sameServer("raw", "@hush/a/y")).toBe(false);
   });
 
   it("signatures ignore credential values but track the source set", () => {

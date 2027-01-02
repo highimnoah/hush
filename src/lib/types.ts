@@ -749,6 +749,8 @@ export interface SessionTrack {
   album: string;
   coverArt?: string | null;
   duration: number;
+  /** Hashed identity of the source that owns `id`; set by the backend. */
+  sourceId?: string | null;
 }
 
 export interface PublicRoom {
