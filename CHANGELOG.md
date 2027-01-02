@@ -2,6 +2,25 @@
 
 All notable changes to hush are documented here.
 
+## [0.5.5]
+
+### Changed
+
+- Adding or disabling an additional source no longer discards the saved queue (removing one, or changing its URL or account, still does), and the recommendation catalog cache is keyed by the whole source set.
+- **Add to playlist** only offers playlists from the track's own server, since a playlist cannot mix servers.
+- Connection status and **Test connection** stay healthy while any enabled source answers, including when only an additional source is configured.
+
+### Fixed
+
+- **Additional sources:** testing a source no longer reuses its stored password or token after the URL was changed, so a saved credential cannot be sent to a different host; hush asks for the credential again instead.
+- A single misconfigured source (for example a disabled row left with a half-typed URL) no longer breaks every server command: it is skipped and logged, and the rest of the library keeps working.
+- Item ids from a source that was removed now fail with an explicit "server is no longer configured" error, instead of requesting a bogus namespaced id from the primary server.
+- **Listen Together:** tracks from additional sources now play for guests. Session tracks carry the hashed identity of the music server that owns them, which the receiving instance maps onto its own source, and both joiner and room identities fall back to an additional source when no primary server is configured.
+- Merged paging fetches each source in bounded chunks, so servers that cap `search3`/`getAlbumList2` result counts no longer truncate the merged library.
+- Scrolling past the end of a merged library while one source is offline shows the end of the list instead of an error, and merged pages no longer fail just because every reachable source returned nothing.
+- Cover-art cache entries are scoped to the source that owns the artwork, so changing an additional source's URL no longer serves its old images.
+- Merged genres combine entries that differ only in capitalisation, and merged random radio rounds each source's share up instead of dropping tracks.
+
 ## [0.5.4]
 
 ### Added
