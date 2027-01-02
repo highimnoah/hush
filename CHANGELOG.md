@@ -17,7 +17,7 @@ All notable changes to hush are documented here.
 - The seek timeline is centred in the player bar (equal side columns).
 - Seek sliders expose `aria-valuetext`, so screen readers announce a time instead of raw seconds.
 - **Settings → Playback** is now organized into Audio & EQ, ReplayGain, Playback & transitions, and Fullscreen & backdrop cards, and segmented pickers no longer overflow at narrow widths.
-- Updated major dependencies including Tauri `2.13.1`, TypeScript `~7.0.2`, `ort` `2.0.0-rc.15`, `sha2` `0.11`, `base64` `0.23`, `rand` `0.10`, `libloading` `0.9`, and `ndarray` `0.17` (including vendored `charon-audio`), along with GitHub Actions updates.
+- Updated major dependencies including Tauri `2.13.1`, TypeScript `~7.1.2`, `ort` `2.0.0-rc.15`, `sha2` `0.11`, `base64` `0.23`, `rand` `0.10`, `libloading` `0.9`, and `ndarray` `0.17` (including vendored `charon-audio`), along with GitHub Actions updates.
 
 ### Security
 
